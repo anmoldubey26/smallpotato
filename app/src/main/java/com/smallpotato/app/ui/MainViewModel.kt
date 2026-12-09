@@ -128,38 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     recentMessages = recentMessages
                 )
 
-                result.setEnergyMode?.let { mode ->
-                    repo.setEnergyMode(mode)
-                }
-
-                val savedMemTexts = result.memoriesToSave.map { mem ->
-                    repo.addMemory(mem.content, mem.tag)
-                    mem.content
-                }
-
-                val createdIds = mutableListOf<Long>()
-                result.tasksToCreate.forEach { draft ->
-                    val saved = repo.addTask(
-                        TaskItem(
-                            title = draft.title,
-                            details = draft.details,
-                            bucket = draft.bucket,
-                            category = draft.category,
-                            estimatedMinutes = draft.estimatedMinutes,
-                            remindAtMillis = draft.remindAtMillis
-                        )
-                    )
-                    createdIds.add(saved.id)
-                }
-
-                result.completeTaskIds.forEach { id ->
-                    repo.markTaskStatus(id, TaskStatus.DONE)
-                }
-                result.dropTaskIds.forEach { id ->
-                    repo.markTaskStatus(id, TaskStatus.DROPPED)
-                }
-
-                repo.addMessage(Sender.BOT, result.reply, createdIds, savedMemTexts)
+                repo.applyBrainResult(result)
 
                 result.startTimerTaskId?.let { id ->
                     repo.db.getTaskById(id)?.let { t ->
@@ -302,17 +271,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testAndFetchModels(apiKey: String) {
         _isTestingKey.value = true
-        _modelTestMessage.value = null
+        _modelTestMessage.value = "Checking which free models have active quota for your key..."
         viewModelScope.launch {
-            val res = GeminiBrain.fetchAvailableModels(apiKey)
-            res.onSuccess { models ->
-                _fetchedModels.value = models
-                _modelTestMessage.value = "Key works! Found ${models.size} models."
-                val currentModel = repo.settings.value.geminiModel
-                if (!models.contains(currentModel) && models.isNotEmpty()) {
-                    val preferred = models.firstOrNull { it.contains("flash", ignoreCase = true) }
-                        ?: models.first()
-                    repo.updateSettings { it.copy(geminiApiKey = apiKey.trim(), geminiModel = preferred) }
+            val res = GeminiBrain.testKeyAndFindWorkingModels(apiKey)
+            res.onSuccess { discovery ->
+                _fetchedModels.value = discovery.availableModels
+                _modelTestMessage.value = discovery.statusMessage
+                if (discovery.workingModel != null) {
+                    repo.updateSettings {
+                        it.copy(
+                            geminiApiKey = apiKey.trim(),
+                            geminiModel = discovery.workingModel
+                        )
+                    }
                 } else {
                     repo.updateSettings { it.copy(geminiApiKey = apiKey.trim()) }
                 }
@@ -415,6 +386,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearChat() {
         repo.clearChat()
+    }
+
+    fun showBanner(message: String) {
+        _statusBanner.value = message
     }
 
     fun clearBanner() {

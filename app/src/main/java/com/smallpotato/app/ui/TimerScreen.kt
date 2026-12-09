@@ -1,5 +1,17 @@
 package com.smallpotato.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,6 +57,8 @@ import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
 import com.smallpotato.app.notifications.TimerForegroundService
+import com.smallpotato.app.ui.theme.PotatoMotion
+import com.smallpotato.app.ui.theme.rememberReducedMotion
 
 @Composable
 fun TimerScreen(
@@ -65,6 +80,25 @@ fun TimerScreen(
     var chosenMinutes by remember(settings.defaultSparkMinutes) {
         mutableStateOf(settings.defaultSparkMinutes)
     }
+    val reducedMotion = rememberReducedMotion()
+    val pulseTransition = rememberInfiniteTransition(label = "timer_breathe")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.018f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = PotatoMotion.EaseInOut),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breathe_scale"
+    )
+    val rawProgress = if (timerState.isRunning && timerState.totalDurationMillis > 0L) {
+        (1f - (remainingMillis.toFloat() / timerState.totalDurationMillis.toFloat())).coerceIn(0f, 1f)
+    } else 0f
+    val smoothProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 450, easing = LinearEasing),
+        label = "timer_progress"
+    )
 
     Column(
         modifier = Modifier
@@ -91,7 +125,14 @@ fun TimerScreen(
         Card(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val s = if (timerState.isRunning && !reducedMotion) pulseScale else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+                .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut))
         ) {
             Column(
                 modifier = Modifier
@@ -126,10 +167,8 @@ fun TimerScreen(
 
                 if (timerState.isRunning && timerState.totalDurationMillis > 0L) {
                     Spacer(Modifier.height(14.dp))
-                    val progress = (1f - (remainingMillis.toFloat() / timerState.totalDurationMillis.toFloat()))
-                        .coerceIn(0f, 1f)
                     LinearProgressIndicator(
-                        progress = { progress },
+                        progress = { smoothProgress },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
@@ -138,31 +177,41 @@ fun TimerScreen(
 
                 Spacer(Modifier.height(20.dp))
 
-                if (timerState.isRunning) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { onAddMinutes(5) }) {
-                            Text("+5 mins")
+                AnimatedContent(
+                    targetState = timerState.isRunning,
+                    transitionSpec = {
+                        val dur = if (reducedMotion) 0 else PotatoMotion.DURATION_FAST
+                        fadeIn(tween(dur, easing = PotatoMotion.EaseOut))
+                            .togetherWith(fadeOut(tween(dur)))
+                    },
+                    label = "timer_controls"
+                ) { running ->
+                    if (running) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(onClick = { onAddMinutes(5) }) {
+                                Text("+5 mins")
+                            }
+                            Button(onClick = onStopTimer) {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Stop Early")
+                            }
                         }
-                        Button(onClick = onStopTimer) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, Modifier.size(18.dp))
+                    } else {
+                        Button(
+                            onClick = {
+                                onStartTimer(
+                                    selectedTask,
+                                    selectedTask?.title ?: "Tiny Step Sprint",
+                                    chosenMinutes
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Stop Early")
+                            Text("Start $chosenMinutes-Minute Contract", fontWeight = FontWeight.Bold)
                         }
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            onStartTimer(
-                                selectedTask,
-                                selectedTask?.title ?: "Tiny Step Sprint",
-                                chosenMinutes
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Start $chosenMinutes-Minute Contract", fontWeight = FontWeight.Bold)
                     }
                 }
             }

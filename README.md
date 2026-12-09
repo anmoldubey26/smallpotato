@@ -1,15 +1,13 @@
 # 🥔 Small Potato
 
-An ADHD-friendly, zero-guilt Android brain-dump & 10-minute spark companion built with Jetpack Compose and local SQLite + Gemini API.
+A chat-first, ADHD-friendly Android friend & memory companion built with Jetpack Compose, local SQLite, and Google's Gemini API.
 
-## Features
-- **Chat Brain Dump + Voice Typing:** Dump messy thoughts via text or the built-in mic button.
-- **Smart Buckets:** Separates heavy **Deep Tasks**, low-friction **10-Min Sparks**, and **Idea Vault** promises.
-- **Switchable Personalities + Custom Rules:** Switch between 5 bot personalities directly in Chat or Settings, plus add custom instructions.
-- **Only-10-Minutes Contract Timer:** Live countdown notification + chime (`Stop guilt-free or keep going?`).
-- **Scheduled Alerts & Daily Check-ins:** Configurable check-in times, optional Quiet Hours, 15-min Deep Task warm-ups, halfway check-ins, and weekly forgotten-idea resurfacing.
-- **Home Screen Widget:** One-tap `+ Dump`, `🎤 Voice`, `▶ Start 10m`, and `↻ Swap` right from your Android home screen.
-- **Offline Fallback:** Quick-add buttons and smart offline parsing work even without internet.
+## Core Experience
+- **Chat First (Like Texting a Supportive Friend):** Talk about your mood, motivation, mental health check-ins, creative ideas, random daily observations, or ask for suggestions—just like ChatGPT in friend mode.
+- **Long-Term Memory Vault:** Casually remembers observations, feelings, preferences, and ideas without turning every thought into a chore.
+- **WhatsApp-Style Friend Notifications + Direct Reply:** Scheduled check-ins, memory pop-ups, and reminders arrive as `MessagingStyle` friend messages (written by your AI personality and added straight into your chat history), complete with lock-screen inline **Reply**.
+- **Voice Typing & Switchable Personalities:** Built-in Android mic button, 5 switchable personalities, custom nickname, and Custom Instructions in Settings.
+- **Only-10-Minutes Contract Timer & Home Screen Widget:** Optional gentle 10-minute timer and a home screen widget for instant chatting, voice notes, or 1-tap 10-minute starts.
 
 ## Building the APK via GitHub Actions
-Push this folder to a GitHub repository on `main`, open the **Actions** tab, wait ~3 minutes for **Build Small Potato APK** to turn green, and download the **`small-potato-debug-apk`** artifact onto your Android phone.
+Push this repository to GitHub (`main` branch), open the **Actions** tab, wait ~3 minutes for **Build Small Potato APK** to finish, and download **`small-potato-debug-apk`** to install on your Android phone.

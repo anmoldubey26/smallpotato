@@ -97,6 +97,7 @@ data class TaskItem(
     val category: String = "General",
     val estimatedMinutes: Int = 10,
     val remindAtMillis: Long? = null,
+    val repeatDaily: Boolean = false,
     val deepWarmupSent: Boolean = false,
     val deepHalfwaySent: Boolean = false,
     val status: TaskStatus = TaskStatus.ACTIVE,
@@ -125,7 +126,7 @@ data class ChatMessage(
 data class AppSettings(
     val botName: String = "Small Potato",
     val geminiApiKey: String = "",
-    val geminiModel: String = "gemini-3.8-flash",
+    val geminiModel: String = "gemini-3.5-flash-lite",
     val personality: BotPersonality = BotPersonality.POTATO_PAL,
     val customInstructions: String = "",
     val voiceAutoSend: Boolean = true,

@@ -21,7 +21,7 @@ class PrefsStore(context: Context) {
         return AppSettings(
             botName = prefs.getString(KEY_BOT_NAME, "Small Potato") ?: "Small Potato",
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
-            geminiModel = prefs.getString(KEY_MODEL, "gemini-3.8-flash") ?: "gemini-3.8-flash",
+            geminiModel = prefs.getString(KEY_MODEL, "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite",
             personality = BotPersonality.fromString(prefs.getString(KEY_PERSONALITY, null)),
             customInstructions = prefs.getString(KEY_CUSTOM_INSTRUCTIONS, "") ?: "",
             voiceAutoSend = prefs.getBoolean(KEY_VOICE_AUTO_SEND, true),
@@ -45,7 +45,7 @@ class PrefsStore(context: Context) {
         prefs.edit()
             .putString(KEY_BOT_NAME, settings.botName.trim().ifEmpty { "Small Potato" })
             .putString(KEY_API_KEY, settings.geminiApiKey.trim())
-            .putString(KEY_MODEL, settings.geminiModel.trim().ifEmpty { "gemini-3.8-flash" })
+            .putString(KEY_MODEL, settings.geminiModel.trim().ifEmpty { "gemini-3.5-flash-lite" })
             .putString(KEY_PERSONALITY, settings.personality.name)
             .putString(KEY_CUSTOM_INSTRUCTIONS, settings.customInstructions)
             .putBoolean(KEY_VOICE_AUTO_SEND, settings.voiceAutoSend)

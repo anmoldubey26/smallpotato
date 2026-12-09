@@ -9,6 +9,7 @@ import com.smallpotato.app.data.AppRepository
 import com.smallpotato.app.model.ActiveTimerState
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskStatus
+import java.util.Calendar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -72,9 +73,30 @@ class AlarmReceiver : BroadcastReceiver() {
                         val updated = when (phase) {
                             PHASE_WARMUP -> task.copy(deepWarmupSent = true, lastNudgedAtMillis = System.currentTimeMillis())
                             PHASE_HALFWAY -> task.copy(deepHalfwaySent = true, lastNudgedAtMillis = System.currentTimeMillis())
-                            else -> task.copy(lastNudgedAtMillis = System.currentTimeMillis())
+                            else -> {
+                                if (task.repeatDaily && task.remindAtMillis != null) {
+                                    val cal = Calendar.getInstance().apply { timeInMillis = task.remindAtMillis }
+                                    val now = System.currentTimeMillis()
+                                    var guard = 0
+                                    while (cal.timeInMillis <= now + 5_000L && guard < 30) {
+                                        cal.add(Calendar.DAY_OF_YEAR, 1)
+                                        guard++
+                                    }
+                                    task.copy(
+                                        remindAtMillis = cal.timeInMillis,
+                                        deepWarmupSent = false,
+                                        deepHalfwaySent = false,
+                                        lastNudgedAtMillis = now
+                                    )
+                                } else {
+                                    task.copy(lastNudgedAtMillis = System.currentTimeMillis())
+                                }
+                            }
                         }
                         repo.db.updateTask(updated)
+                        if (phase == PHASE_MAIN && updated.repeatDaily) {
+                            ReminderScheduler.scheduleTaskReminders(context, updated, settings)
+                        }
                         repo.refreshAll()
                     }
 

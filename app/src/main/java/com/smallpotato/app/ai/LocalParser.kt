@@ -18,7 +18,19 @@ data class ParsedTaskDraft(
     val bucket: TaskBucket = TaskBucket.MICRO_SPARK,
     val category: String = "General",
     val estimatedMinutes: Int = 10,
-    val remindAtMillis: Long? = null
+    val remindAtMillis: Long? = null,
+    val repeatDaily: Boolean = false
+)
+
+data class ParsedTaskUpdate(
+    val id: Long,
+    val title: String? = null,
+    val details: String? = null,
+    val bucket: TaskBucket? = null,
+    val category: String? = null,
+    val estimatedMinutes: Int? = null,
+    val remindAtMillis: Long? = null,
+    val repeatDaily: Boolean? = null
 )
 
 data class ParsedMemoryDraft(
@@ -31,9 +43,11 @@ data class BrainResult(
     val setEnergyMode: EnergyMode? = null,
     val memoriesToSave: List<ParsedMemoryDraft> = emptyList(),
     val tasksToCreate: List<ParsedTaskDraft> = emptyList(),
+    val tasksToUpdate: List<ParsedTaskUpdate> = emptyList(),
     val completeTaskIds: List<Long> = emptyList(),
     val dropTaskIds: List<Long> = emptyList(),
     val startTimerTaskId: Long? = null,
+    val switchedToModel: String? = null,
     val usedFallback: Boolean = false
 )
 
@@ -135,10 +149,47 @@ object LocalParser {
 
         // 5. Random observation vs actionable task/reminder
         val remindAt = extractReminderMillis(lower)
-        val hasActionCue = remindAt != null || lower.contains("remind") || lower.contains("need to ") ||
-            lower.contains("have to ") || lower.contains("10 min") || lower.contains("10m") ||
-            lower.contains("study") || lower.contains("guitar") || lower.contains("draw") ||
-            lower.contains("practice") || lower.contains("clean") || lower.contains("start ")
+        val isDailyRoutine = lower.contains("routine") || lower.contains("every day") ||
+            lower.contains("everyday") || lower.contains("every night") ||
+            lower.contains("every morning") || lower.contains("daily")
+
+        // Check if this message is continuing/updating a recently created task or routine (avoid duplicates!)
+        val relatedExisting = findRelatedRecentTask(lower, activeTasks)
+        if (relatedExisting != null) {
+            val mergedDetails = if (relatedExisting.details.isBlank()) {
+                text
+            } else if (!relatedExisting.details.contains(text, ignoreCase = true)) {
+                "${relatedExisting.details}\n• $text"
+            } else {
+                relatedExisting.details
+            }
+            val update = ParsedTaskUpdate(
+                id = relatedExisting.id,
+                details = mergedDetails,
+                remindAtMillis = remindAt ?: relatedExisting.remindAtMillis,
+                repeatDaily = if (isDailyRoutine) true else relatedExisting.repeatDaily
+            )
+            val timeNote = remindAt?.let {
+                val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+                " and updated the reminder to ${fmt.format(Date(it))}"
+            } ?: ""
+            return BrainResult(
+                reply = friendTone(
+                    settings.personality,
+                    "Got it—I kept everything together under \"${relatedExisting.title}\"$timeNote instead of making a duplicate!",
+                    fallbackNote
+                ),
+                setEnergyMode = energySwitch,
+                tasksToUpdate = listOf(update),
+                usedFallback = true
+            )
+        }
+
+        val hasActionCue = remindAt != null || isDailyRoutine || lower.contains("remind") ||
+            lower.contains("need to ") || lower.contains("have to ") || lower.contains("10 min") ||
+            lower.contains("10m") || lower.contains("study") || lower.contains("guitar") ||
+            lower.contains("draw") || lower.contains("practice") || lower.contains("clean") ||
+            lower.contains("start ")
 
         if (!hasActionCue) {
             // Treat as an observation/memory rather than a rigid to-do!
@@ -157,7 +208,7 @@ object LocalParser {
         val bucket = detectBucket(lower, remindAt)
         val category = detectCategory(lower)
         val minutes = extractMinutes(lower, bucket, settings.defaultSparkMinutes)
-        val cleanedTitle = cleanTitle(text)
+        val cleanedTitle = cleanTitle(text, lower)
 
         val draft = ParsedTaskDraft(
             title = cleanedTitle,
@@ -165,7 +216,8 @@ object LocalParser {
             bucket = bucket,
             category = category,
             estimatedMinutes = minutes,
-            remindAtMillis = remindAt
+            remindAtMillis = remindAt,
+            repeatDaily = isDailyRoutine
         )
 
         val timeText = remindAt?.let {
@@ -173,12 +225,14 @@ object LocalParser {
             " around ${fmt.format(Date(it))}"
         } ?: ""
 
-        val baseReply = when (bucket) {
-            TaskBucket.DEEP_TASK ->
+        val baseReply = when {
+            isDailyRoutine && remindAt == null ->
+                "Got you—started \"$cleanedTitle\" as a daily routine! Drop the steps or tell me what time at night/morning you want me to text you."
+            bucket == TaskBucket.DEEP_TASK ->
                 "Got you—I'll text you like a friend$timeText about \"$cleanedTitle\" (plus a gentle ${settings.deepWarmupMinutes}-min heads-up so it doesn't sneak up on you)."
-            TaskBucket.IDEA_VAULT ->
+            bucket == TaskBucket.IDEA_VAULT ->
                 "Noted! I tucked \"$cleanedTitle\" into my memory vault so you won't lose it—I'll bring it up gently another day."
-            TaskBucket.MICRO_SPARK ->
+            else ->
                 "Sounds good! I'll keep \"$cleanedTitle\" in mind${if (timeText.isNotEmpty()) " and text you$timeText" else " for a chill ${minutes}-min window later"}."
         }
 
@@ -188,6 +242,27 @@ object LocalParser {
             tasksToCreate = listOf(draft),
             usedFallback = true
         )
+    }
+
+    private fun findRelatedRecentTask(lower: String, activeTasks: List<TaskItem>): TaskItem? {
+        val now = System.currentTimeMillis()
+        val recent = activeTasks.filter { now - it.createdAtMillis <= 20 * 60_000L }
+            .sortedByDescending { it.createdAtMillis }
+        if (recent.isEmpty()) return null
+
+        val topicKeywords = listOf("night", "morning", "evening", "routine", "study", "guitar", "draw", "sketch")
+        for (task in recent) {
+            val titleLower = task.title.lowercase(Locale.getDefault())
+            val sharedTopic = topicKeywords.any { kw -> lower.contains(kw) && titleLower.contains(kw) }
+            if (sharedTopic) return task
+        }
+
+        // Also match explicit follow-ups like "also add...", "remind at 10pm", "there is tasks..."
+        val isFollowUp = lower.startsWith("also ") || lower.startsWith("and ") ||
+            lower.startsWith("there is ") || lower.startsWith("there are ") ||
+            lower.startsWith("make it ") || lower.startsWith("change it ") ||
+            lower.contains("for that") || lower.contains("on that")
+        return if (isFollowUp) recent.firstOrNull() else null
     }
 
     fun offlineProactiveFriendText(
@@ -358,11 +433,14 @@ object LocalParser {
         return null
     }
 
-    private fun cleanTitle(raw: String): String {
+    private fun cleanTitle(raw: String, lowerInput: String): String {
+        if (lowerInput.contains("night routine")) return "Night Routine"
+        if (lowerInput.contains("morning routine")) return "Morning Routine"
+        if (lowerInput.contains("evening routine")) return "Evening Routine"
         var s = raw.trim()
         val prefixes = listOf(
             "remind me to ", "remind me ", "i need to ", "i want to ",
-            "need to ", "want to ", "start ", "maybe "
+            "need to ", "want to ", "start ", "maybe ", "this is my "
         )
         val lower = s.lowercase(Locale.getDefault())
         for (p in prefixes) {

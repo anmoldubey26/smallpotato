@@ -1,6 +1,13 @@
 package com.smallpotato.app.ui
 
 import android.app.TimePickerDialog
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,6 +63,8 @@ import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
+import com.smallpotato.app.ui.theme.PotatoMotion
+import com.smallpotato.app.ui.theme.rememberReducedMotion
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -87,6 +96,7 @@ fun TasksScreen(
     onDeleteMemory: (Long) -> Unit
 ) {
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotion()
     var selectedTab by remember { mutableStateOf(TaskTab.MEMORIES) }
     var selectedCategory by remember { mutableStateOf("All") }
     var pickedSpark by remember { mutableStateOf<TaskItem?>(null) }
@@ -159,49 +169,66 @@ fun TasksScreen(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         val shown = pickedSpark?.takeIf { s -> availableSparks.any { it.id == s.id } }
                             ?: availableSparks.firstOrNull()
-                        if (shown != null) {
-                            Text(
-                                text = "Got ${shown.estimatedMinutes} minutes right now?",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Text(
-                                text = "${shown.title} (${shown.category})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { onStartTimer(shown) }) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Start ${shown.estimatedMinutes}m")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        val others = availableSparks.filter { it.id != shown.id }
-                                        pickedSpark = (others.ifEmpty { availableSparks }).randomOrNull()
+                        AnimatedContent(
+                            targetState = shown,
+                            transitionSpec = {
+                                val dur = if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL
+                                (fadeIn(tween(dur, easing = PotatoMotion.EaseOut)) +
+                                    if (reducedMotion) fadeIn(tween(0)) else slideInVertically(tween(dur, easing = PotatoMotion.EaseOut)) { 10 })
+                                    .togetherWith(fadeOut(tween(if (reducedMotion) 0 else 120)))
+                            },
+                            label = "hero_spark_swap"
+                        ) { targetSpark ->
+                            if (targetSpark != null) {
+                                Column {
+                                    Text(
+                                        text = "Got ${targetSpark.estimatedMinutes} minutes right now?",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Text(
+                                        text = "${targetSpark.title} (${targetSpark.category})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { onStartTimer(targetSpark) }) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Start ${targetSpark.estimatedMinutes}m")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val others = availableSparks.filter { it.id != targetSpark.id }
+                                                pickedSpark = (others.ifEmpty { availableSparks }).randomOrNull()
+                                            }
+                                        ) {
+                                            Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Swap")
+                                        }
                                     }
-                                ) {
-                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Swap")
+                                }
+                            } else {
+                                Column {
+                                    Text(
+                                        text = "${memories.size} memories • No 10m sparks saved yet",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Just chat with ${settings.botName} naturally—it remembers your thoughts automatically.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                 }
                             }
-                        } else {
-                            Text(
-                                text = "${memories.size} memories • No 10m sparks saved yet",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Just chat with ${settings.botName} naturally—it remembers your thoughts automatically.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
                         }
                     }
                 }
@@ -456,10 +483,19 @@ private fun TaskCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "${task.bucket.label} • ${task.category} • ${task.estimatedMinutes}m",
+                        text = "${task.bucket.label} • ${task.category} • ${task.estimatedMinutes}m" +
+                            if (task.repeatDaily) " • 🔁 Daily" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (task.details.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = task.details,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 if (task.status == TaskStatus.ACTIVE) {

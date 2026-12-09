@@ -70,8 +70,17 @@ object ReminderScheduler {
     fun scheduleTaskReminders(context: Context, task: TaskItem, settings: AppSettings) {
         cancelTaskReminders(context, task.id)
         if (task.status != TaskStatus.ACTIVE) return
-        val remindAt = task.remindAtMillis ?: return
+        var remindAt = task.remindAtMillis ?: return
         val now = System.currentTimeMillis()
+        if (task.repeatDaily && remindAt <= now - 60_000L) {
+            val cal = Calendar.getInstance().apply { timeInMillis = remindAt }
+            var guard = 0
+            while (cal.timeInMillis <= now + 5_000L && guard < 30) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                guard++
+            }
+            remindAt = cal.timeInMillis
+        }
         if (remindAt <= now - 60_000L) return
 
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager

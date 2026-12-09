@@ -1,7 +1,23 @@
 package com.smallpotato.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,9 +25,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +47,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -60,11 +79,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.smallpotato.app.ui.theme.PotatoMotion
+import com.smallpotato.app.ui.theme.rememberReducedMotion
 import com.smallpotato.app.model.ActiveTimerState
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
@@ -102,13 +130,16 @@ fun ChatScreen(
     onMarkDone: (Long) -> Unit,
     onQuickAddOffline: (String, TaskBucket, String, Int) -> Unit,
     onSurpriseMe: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onCopied: () -> Unit
 ) {
     val listState = rememberLazyListState()
     var personalityMenuOpen by remember { mutableStateOf(false) }
     var quickAddBucket by remember { mutableStateOf<TaskBucket?>(null) }
+    val isKeyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val reducedMotion = rememberReducedMotion()
 
-    LaunchedEffect(messages.size, isThinking) {
+    LaunchedEffect(messages.size, isThinking, isKeyboardOpen) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
@@ -225,7 +256,11 @@ fun ChatScreen(
         }
 
         // Permission strip if notifications or exact alarms aren't enabled yet
-        if (!hasNotifPermission || !canExactAlarm) {
+        AnimatedVisibility(
+            visible = !hasNotifPermission || !canExactAlarm,
+            enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
+            exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth()
@@ -269,7 +304,11 @@ fun ChatScreen(
         }
 
         // Live running 10m timer banner
-        if (timerState.isRunning && remainingMillis > 0L) {
+        AnimatedVisibility(
+            visible = timerState.isRunning && remainingMillis > 0L,
+            enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
+            exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier.fillMaxWidth()
@@ -319,27 +358,14 @@ fun ChatScreen(
                     message = msg,
                     linkedTasks = linkedTasks,
                     onStartTimer = onStartTimer,
-                    onMarkDone = onMarkDone
+                    onMarkDone = onMarkDone,
+                    onCopied = onCopied
                 )
             }
 
             if (isThinking) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Text(
-                                text = "🥔 thinking...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                            )
-                        }
-                    }
+                    ThinkingTypingBubble(reducedMotion = reducedMotion)
                 }
             }
         }
@@ -414,19 +440,27 @@ fun ChatScreen(
                     Icon(Icons.Rounded.Mic, contentDescription = "Voice typing")
                 }
 
-                if (draftText.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    FilledIconButton(
-                        onClick = {
-                            onSendMessage(draftText)
-                            onDraftChange("")
-                        },
-                        enabled = !isThinking,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                    ) {
-                        Icon(Icons.Rounded.Send, contentDescription = "Send")
+                AnimatedVisibility(
+                    visible = draftText.isNotBlank(),
+                    enter = fadeIn(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST, easing = PotatoMotion.EaseOut)) +
+                        scaleIn(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST, easing = PotatoMotion.EaseOut), initialScale = 0.85f),
+                    exit = fadeOut(tween(if (reducedMotion) 0 else 100)) +
+                        scaleOut(tween(if (reducedMotion) 0 else 100), targetScale = 0.85f)
+                ) {
+                    Row {
+                        Spacer(Modifier.width(6.dp))
+                        FilledIconButton(
+                            onClick = {
+                                onSendMessage(draftText)
+                                onDraftChange("")
+                            },
+                            enabled = !isThinking,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                        ) {
+                            Icon(Icons.Rounded.Send, contentDescription = "Send")
+                        }
                     }
                 }
             }
@@ -447,32 +481,97 @@ fun ChatScreen(
 }
 
 @Composable
+private fun ThinkingTypingBubble(reducedMotion: Boolean) {
+    val transition = rememberInfiniteTransition(label = "typing_pulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (reducedMotion) 1200 else 650, easing = PotatoMotion.EaseInOut),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_alpha"
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Text(
+                text = "🥔 typing...",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .alpha(if (reducedMotion) 1f else pulse)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun ChatBubble(
     message: ChatMessage,
     linkedTasks: List<TaskItem>,
     onStartTimer: (TaskItem) -> Unit,
-    onMarkDone: (Long) -> Unit
+    onMarkDone: (Long) -> Unit,
+    onCopied: () -> Unit
 ) {
     val isUser = message.sender == Sender.USER
     val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+    val reducedMotion = rememberReducedMotion()
+    val appear = remember(message.id) { Animatable(if (reducedMotion) 1f else 0f) }
+    val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
+
+    fun copyMessage() {
+        clipboard.setText(AnnotatedString(message.text))
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        onCopied()
+    }
+
+    LaunchedEffect(message.id) {
+        if (!reducedMotion && appear.value < 1f) {
+            appear.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)
+            )
+        }
+    }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = appear.value
+                translationY = if (reducedMotion) 0f else (1f - appear.value) * 14f
+            }
+            .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
+        val bubbleShape = RoundedCornerShape(
+            topStart = 18.dp,
+            topEnd = 18.dp,
+            bottomStart = if (isUser) 18.dp else 4.dp,
+            bottomEnd = if (isUser) 4.dp else 18.dp
+        )
         Surface(
             color = if (isUser) {
                 MaterialTheme.colorScheme.primary
             } else {
                 MaterialTheme.colorScheme.surfaceVariant
             },
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isUser) 18.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 18.dp
-            ),
-            modifier = Modifier.widthIn(max = 320.dp)
+            shape = bubbleShape,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(bubbleShape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = { copyMessage() }
+                )
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text(
@@ -485,15 +584,33 @@ private fun ChatBubble(
                     }
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = timeFmt.format(Date(message.createdAtMillis)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isUser) {
-                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                    }
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = timeFmt.format(Date(message.createdAtMillis)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isUser) {
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        }
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy message",
+                        tint = if (isUser) {
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        },
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .clickable { copyMessage() }
+                    )
+                }
             }
         }
 

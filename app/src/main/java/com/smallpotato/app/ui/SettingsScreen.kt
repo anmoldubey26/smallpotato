@@ -1,6 +1,13 @@
 package com.smallpotato.app.ui
 
 import android.app.TimePickerDialog
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +55,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
+import com.smallpotato.app.ui.theme.PotatoMotion
+import com.smallpotato.app.ui.theme.rememberReducedMotion
 import java.util.Calendar
 import java.util.Locale
 
@@ -75,6 +84,7 @@ fun SettingsScreen(
     var customInstrInput by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
     var showKey by remember { mutableStateOf(false) }
     var confirmClearChat by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotion()
 
     Column(
         modifier = Modifier
@@ -126,7 +136,7 @@ fun SettingsScreen(
                 onClick = { onTestAndFetchModels(apiKeyInput) },
                 enabled = !isTestingKey && apiKeyInput.isNotBlank()
             ) {
-                Text(if (isTestingKey) "Testing..." else "Test Key & Load Free Models")
+                Text(if (isTestingKey) "Probing free models..." else "Test Key & Auto-Pick Free Model")
             }
             modelTestMessage?.let { msg ->
                 Spacer(Modifier.height(6.dp))
@@ -232,45 +242,51 @@ fun SettingsScreen(
                 checked = settings.checkInsEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(checkInsEnabled = v) } }
             )
-            if (settings.checkInsEnabled) {
-                Text("Check-in times (${settings.checkInTimes.size}/day):", style = MaterialTheme.typography.labelMedium)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    settings.checkInTimes.forEachIndexed { idx, hhmm ->
-                        FilterChip(
-                            selected = true,
-                            onClick = {
-                                val next = settings.checkInTimes.toMutableList().apply { removeAt(idx) }
-                                onUpdateSettings { it.copy(checkInTimes = next) }
-                            },
-                            label = { Text("$hhmm ✕") }
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val cal = Calendar.getInstance()
-                            TimePickerDialog(
-                                context,
-                                { _, h, m ->
-                                    val formatted = String.format(Locale.US, "%02d:%02d", h, m)
-                                    if (!settings.checkInTimes.contains(formatted)) {
-                                        val next = (settings.checkInTimes + formatted).sorted()
-                                        onUpdateSettings { it.copy(checkInTimes = next) }
-                                    }
-                                },
-                                cal.get(Calendar.HOUR_OF_DAY),
-                                cal.get(Calendar.MINUTE),
-                                true
-                            ).show()
-                        }
+            AnimatedVisibility(
+                visible = settings.checkInsEnabled,
+                enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
+                exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
+            ) {
+                Column {
+                    Text("Check-in times (${settings.checkInTimes.size}/day):", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add Time")
+                        settings.checkInTimes.forEachIndexed { idx, hhmm ->
+                            FilterChip(
+                                selected = true,
+                                onClick = {
+                                    val next = settings.checkInTimes.toMutableList().apply { removeAt(idx) }
+                                    onUpdateSettings { it.copy(checkInTimes = next) }
+                                },
+                                label = { Text("$hhmm ✕") }
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cal = Calendar.getInstance()
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        val formatted = String.format(Locale.US, "%02d:%02d", h, m)
+                                        if (!settings.checkInTimes.contains(formatted)) {
+                                            val next = (settings.checkInTimes + formatted).sorted()
+                                            onUpdateSettings { it.copy(checkInTimes = next) }
+                                        }
+                                    },
+                                    cal.get(Calendar.HOUR_OF_DAY),
+                                    cal.get(Calendar.MINUTE),
+                                    true
+                                ).show()
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Time")
+                        }
                     }
                 }
             }
@@ -283,7 +299,11 @@ fun SettingsScreen(
                 checked = settings.quietHoursEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(quietHoursEnabled = v) } }
             )
-            if (settings.quietHoursEnabled) {
+            AnimatedVisibility(
+                visible = settings.quietHoursEnabled,
+                enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
+                exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -346,7 +366,11 @@ fun SettingsScreen(
                 checked = settings.weeklyResurfaceEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(weeklyResurfaceEnabled = v) } }
             )
-            if (settings.weeklyResurfaceEnabled) {
+            AnimatedVisibility(
+                visible = settings.weeklyResurfaceEnabled,
+                enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
+                exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
+            ) {
                 val days = listOf(
                     Calendar.SUNDAY to "Sun",
                     Calendar.MONDAY to "Mon",
@@ -453,10 +477,13 @@ private fun SettingsSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
+    val reducedMotion = rememberReducedMotion()
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(

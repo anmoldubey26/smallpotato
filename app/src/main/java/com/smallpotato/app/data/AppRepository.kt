@@ -1,6 +1,7 @@
 package com.smallpotato.app.data
 
 import android.content.Context
+import com.smallpotato.app.ai.BrainResult
 import com.smallpotato.app.model.ActiveTimerState
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.ChatMessage
@@ -125,6 +126,58 @@ class AppRepository(private val appContext: Context) {
     fun clearChat() {
         db.clearChatHistory()
         _messages.value = db.getMessages()
+    }
+
+    /** Applies all side-effects returned by the AI/offline brain and saves the bot's reply. */
+    fun applyBrainResult(result: BrainResult) {
+        result.setEnergyMode?.let { setEnergyMode(it) }
+        result.switchedToModel?.let { newModel ->
+            updateSettings { it.copy(geminiModel = newModel) }
+        }
+
+        val savedMemTexts = result.memoriesToSave.map { mem ->
+            addMemory(mem.content, mem.tag)
+            mem.content
+        }
+
+        val linkedIds = mutableListOf<Long>()
+        result.tasksToCreate.forEach { draft ->
+            val saved = addTask(
+                TaskItem(
+                    title = draft.title,
+                    details = draft.details,
+                    bucket = draft.bucket,
+                    category = draft.category,
+                    estimatedMinutes = draft.estimatedMinutes,
+                    remindAtMillis = draft.remindAtMillis,
+                    repeatDaily = draft.repeatDaily
+                )
+            )
+            linkedIds.add(saved.id)
+        }
+
+        result.tasksToUpdate.forEach { upd ->
+            db.getTaskById(upd.id)?.let { existing ->
+                val updated = existing.copy(
+                    title = upd.title ?: existing.title,
+                    details = upd.details ?: existing.details,
+                    bucket = upd.bucket ?: existing.bucket,
+                    category = upd.category ?: existing.category,
+                    estimatedMinutes = upd.estimatedMinutes ?: existing.estimatedMinutes,
+                    remindAtMillis = upd.remindAtMillis ?: existing.remindAtMillis,
+                    repeatDaily = upd.repeatDaily ?: existing.repeatDaily,
+                    deepWarmupSent = if (upd.remindAtMillis != null) false else existing.deepWarmupSent,
+                    deepHalfwaySent = if (upd.remindAtMillis != null) false else existing.deepHalfwaySent
+                )
+                updateTask(updated)
+                linkedIds.add(updated.id)
+            }
+        }
+
+        result.completeTaskIds.forEach { markTaskStatus(it, TaskStatus.DONE) }
+        result.dropTaskIds.forEach { markTaskStatus(it, TaskStatus.DROPPED) }
+
+        addMessage(Sender.BOT, result.reply, linkedIds.distinct(), savedMemTexts)
     }
 
     fun setTimerState(state: ActiveTimerState) {

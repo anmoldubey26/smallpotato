@@ -9,7 +9,6 @@ import com.smallpotato.app.ai.GeminiBrain
 import com.smallpotato.app.ai.LocalParser
 import com.smallpotato.app.data.AppRepository
 import com.smallpotato.app.model.Sender
-import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,27 +41,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             recentMessages = repo.db.getMessages()
                         )
 
-                        result.setEnergyMode?.let { repo.setEnergyMode(it) }
-                        val memTexts = result.memoriesToSave.map {
-                            repo.addMemory(it.content, it.tag)
-                            it.content
-                        }
-                        val createdIds = result.tasksToCreate.map { draft ->
-                            repo.addTask(
-                                TaskItem(
-                                    title = draft.title,
-                                    details = draft.details,
-                                    bucket = draft.bucket,
-                                    category = draft.category,
-                                    estimatedMinutes = draft.estimatedMinutes,
-                                    remindAtMillis = draft.remindAtMillis
-                                )
-                            ).id
-                        }
-                        result.completeTaskIds.forEach { repo.markTaskStatus(it, TaskStatus.DONE) }
-                        result.dropTaskIds.forEach { repo.markTaskStatus(it, TaskStatus.DROPPED) }
-
-                        repo.addMessage(Sender.BOT, result.reply, createdIds, memTexts)
+                        repo.applyBrainResult(result)
 
                         val targetNotifId = if (notifId > 0) notifId else NotificationHelper.NOTIF_ID_CHAT_PING
                         NotificationHelper.showFriendChatNotification(

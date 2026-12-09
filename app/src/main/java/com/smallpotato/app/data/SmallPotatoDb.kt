@@ -27,6 +27,7 @@ class SmallPotatoDb(context: Context) :
                 category TEXT NOT NULL DEFAULT 'General',
                 estimated_minutes INTEGER NOT NULL DEFAULT 10,
                 remind_at_millis INTEGER,
+                repeat_daily INTEGER NOT NULL DEFAULT 0,
                 deep_warmup_sent INTEGER NOT NULL DEFAULT 0,
                 deep_halfway_sent INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'ACTIVE',
@@ -77,6 +78,12 @@ class SmallPotatoDb(context: Context) :
             )
             try {
                 db.execSQL("ALTER TABLE messages ADD COLUMN saved_memories TEXT NOT NULL DEFAULT ''")
+            } catch (_: Exception) {
+            }
+        }
+        if (oldVersion < 3) {
+            try {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN repeat_daily INTEGER NOT NULL DEFAULT 0")
             } catch (_: Exception) {
             }
         }
@@ -316,6 +323,7 @@ class SmallPotatoDb(context: Context) :
             } else {
                 putNull("remind_at_millis")
             }
+            put("repeat_daily", if (task.repeatDaily) 1 else 0)
             put("deep_warmup_sent", if (task.deepWarmupSent) 1 else 0)
             put("deep_halfway_sent", if (task.deepHalfwaySent) 1 else 0)
             put("status", task.status.name)
@@ -335,6 +343,7 @@ class SmallPotatoDb(context: Context) :
 
     private fun cursorToTask(cursor: Cursor): TaskItem {
         val remindIdx = cursor.getColumnIndexOrThrow("remind_at_millis")
+        val repeatIdx = cursor.getColumnIndex("repeat_daily")
         val nudgedIdx = cursor.getColumnIndexOrThrow("last_nudged_at_millis")
         val completedIdx = cursor.getColumnIndexOrThrow("completed_at_millis")
 
@@ -346,6 +355,7 @@ class SmallPotatoDb(context: Context) :
             category = cursor.getString(cursor.getColumnIndexOrThrow("category")),
             estimatedMinutes = cursor.getInt(cursor.getColumnIndexOrThrow("estimated_minutes")),
             remindAtMillis = if (cursor.isNull(remindIdx)) null else cursor.getLong(remindIdx),
+            repeatDaily = repeatIdx >= 0 && cursor.getInt(repeatIdx) == 1,
             deepWarmupSent = cursor.getInt(cursor.getColumnIndexOrThrow("deep_warmup_sent")) == 1,
             deepHalfwaySent = cursor.getInt(cursor.getColumnIndexOrThrow("deep_halfway_sent")) == 1,
             status = TaskStatus.fromString(cursor.getString(cursor.getColumnIndexOrThrow("status"))),
@@ -357,6 +367,6 @@ class SmallPotatoDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "small_potato.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }
