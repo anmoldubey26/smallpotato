@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Small Potato</string>
+    <string name="widget_name">Small Potato Sparks</string>
+    <string name="widget_description">Quick brain dump, voice note, and 1-tap 10-minute spark</string>
+</resources>
