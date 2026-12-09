@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -35,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
@@ -59,8 +62,9 @@ import java.util.Date
 import java.util.Locale
 
 private enum class TaskTab(val label: String) {
-    TIMED("Timed"),
+    MEMORIES("Memories"),
     SPARKS("10m Sparks"),
+    TIMED("Timed"),
     DEEP("Deep"),
     VAULT("Idea Vault"),
     DONE("Done")
@@ -69,6 +73,7 @@ private enum class TaskTab(val label: String) {
 @Composable
 fun TasksScreen(
     tasks: List<TaskItem>,
+    memories: List<MemoryItem>,
     settings: AppSettings,
     onStartTimer: (TaskItem) -> Unit,
     onMarkDone: (Long) -> Unit,
@@ -77,21 +82,25 @@ fun TasksScreen(
     onDeleteTask: (Long) -> Unit,
     onReschedule: (Long, Long?) -> Unit,
     onConvertToSpark: (Long) -> Unit,
-    onQuickAddOffline: (String, TaskBucket, String, Int) -> Unit
+    onQuickAddOffline: (String, TaskBucket, String, Int) -> Unit,
+    onAddMemory: (String, String) -> Unit,
+    onDeleteMemory: (Long) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableStateOf(TaskTab.SPARKS) }
+    var selectedTab by remember { mutableStateOf(TaskTab.MEMORIES) }
     var selectedCategory by remember { mutableStateOf("All") }
     var pickedSpark by remember { mutableStateOf<TaskItem?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddTaskDialog by remember { mutableStateOf(false) }
+    var showAddMemoryDialog by remember { mutableStateOf(false) }
 
     val categories = remember(tasks) {
         listOf("All") + tasks.map { it.category }.distinct().sorted()
     }
 
-    val filtered = remember(tasks, selectedTab, selectedCategory, settings.energyMode) {
+    val filteredTasks = remember(tasks, selectedTab, selectedCategory) {
         tasks.filter { task ->
             val tabMatch = when (selectedTab) {
+                TaskTab.MEMORIES -> false
                 TaskTab.TIMED -> task.status == TaskStatus.ACTIVE && task.remindAtMillis != null
                 TaskTab.SPARKS -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.MICRO_SPARK
                 TaskTab.DEEP -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.DEEP_TASK
@@ -113,8 +122,16 @@ fun TasksScreen(
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddDialog = true }) {
-                Icon(Icons.Rounded.Add, contentDescription = "Add task")
+            FloatingActionButton(
+                onClick = {
+                    if (selectedTab == TaskTab.MEMORIES) {
+                        showAddMemoryDialog = true
+                    } else {
+                        showAddTaskDialog = true
+                    }
+                }
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Add")
             }
         }
     ) { innerPad ->
@@ -123,16 +140,15 @@ fun TasksScreen(
                 .fillMaxSize()
                 .padding(innerPad)
         ) {
-            // Header + Random Spark Hero
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text(
-                    text = "🥔 Sparks & Tasks",
+                    text = "💭 Memory & Sparks",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 if (settings.energyMode == EnergyMode.LOW_ENERGY) {
                     Text(
-                        text = "🪫 Low Energy mode: random suggestions skip heavy Deep Tasks",
+                        text = "🪫 Low Energy mode: random check-ins skip heavy Deep Tasks",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -178,12 +194,12 @@ fun TasksScreen(
                             }
                         } else {
                             Text(
-                                text = "Your 10-min Spark pool is empty!",
+                                text = "${memories.size} memories • No 10m sparks saved yet",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Dump small things like 'guitar 10 mins' or 'quick sketch' and tap + below.",
+                                text = "Just chat with ${settings.botName} naturally—it remembers your thoughts automatically.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -191,7 +207,6 @@ fun TasksScreen(
                 }
             }
 
-            // Tab Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -208,8 +223,7 @@ fun TasksScreen(
                 }
             }
 
-            // Category Filter Strip
-            if (categories.size > 2) {
+            if (selectedTab != TaskTab.MEMORIES && categories.size > 2) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -227,13 +241,30 @@ fun TasksScreen(
                 }
             }
 
-            // Task List
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (filtered.isEmpty()) {
+                if (selectedTab == TaskTab.MEMORIES) {
+                    if (memories.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No saved memories yet! Mention feelings, random observations, or things you notice in Chat and Small Potato will remember them here.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    } else {
+                        items(memories, key = { it.id }) { mem ->
+                            MemoryCard(
+                                memory = mem,
+                                onDelete = { onDeleteMemory(mem.id) }
+                            )
+                        }
+                    }
+                } else if (filteredTasks.isEmpty()) {
                     item {
                         Text(
                             text = "Nothing here yet — and that's totally fine.",
@@ -243,7 +274,7 @@ fun TasksScreen(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { task ->
+                    items(filteredTasks, key = { it.id }) { task ->
                         TaskCard(
                             task = task,
                             onStartTimer = { onStartTimer(task) },
@@ -279,7 +310,7 @@ fun TasksScreen(
         }
     }
 
-    if (showAddDialog) {
+    if (showAddTaskDialog) {
         QuickOfflineTaskDialog(
             initialBucket = when (selectedTab) {
                 TaskTab.DEEP -> TaskBucket.DEEP_TASK
@@ -287,13 +318,111 @@ fun TasksScreen(
                 else -> TaskBucket.MICRO_SPARK
             },
             defaultSparkMins = settings.defaultSparkMinutes,
-            onDismiss = { showAddDialog = false },
+            onDismiss = { showAddTaskDialog = false },
             onConfirm = { title, bucket, cat, mins ->
                 onQuickAddOffline(title, bucket, cat, mins)
-                showAddDialog = false
+                showAddTaskDialog = false
             }
         )
     }
+
+    if (showAddMemoryDialog) {
+        AddMemoryDialog(
+            onDismiss = { showAddMemoryDialog = false },
+            onConfirm = { content, tag ->
+                onAddMemory(content, tag)
+                showAddMemoryDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun MemoryCard(
+    memory: MemoryItem,
+    onDelete: () -> Unit
+) {
+    val fmt = remember { SimpleDateFormat("MMM d • h:mm a", Locale.getDefault()) }
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "💭 ${memory.content}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${memory.tag} • ${fmt.format(Date(memory.createdAtMillis))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Delete memory")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddMemoryDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit
+) {
+    var content by remember { mutableStateOf("") }
+    var tag by remember { mutableStateOf("Observation") }
+    val tags = listOf("Observation", "Feeling", "Idea", "Preference", "Life")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save a Memory / Thought") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("What should Small Potato remember?") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    tags.forEach { t ->
+                        FilterChip(
+                            selected = tag == t,
+                            onClick = { tag = t },
+                            label = { Text(t) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(content, tag) },
+                enabled = content.isNotBlank()
+            ) {
+                Text("Remember")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.smallpotato.app.model.ChatMessage
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
@@ -42,7 +43,19 @@ class SmallPotatoDb(context: Context) :
                 sender TEXT NOT NULL,
                 text TEXT NOT NULL,
                 created_at_millis INTEGER NOT NULL,
-                linked_task_ids TEXT NOT NULL DEFAULT ''
+                linked_task_ids TEXT NOT NULL DEFAULT '',
+                saved_memories TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT NOT NULL,
+                tag TEXT NOT NULL DEFAULT 'Observation',
+                created_at_millis INTEGER NOT NULL,
+                last_referenced_at_millis INTEGER
             )
             """.trimIndent()
         )
@@ -50,7 +63,23 @@ class SmallPotatoDb(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future migrations handled safely here
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    content TEXT NOT NULL,
+                    tag TEXT NOT NULL DEFAULT 'Observation',
+                    created_at_millis INTEGER NOT NULL,
+                    last_referenced_at_millis INTEGER
+                )
+                """.trimIndent()
+            )
+            try {
+                db.execSQL("ALTER TABLE messages ADD COLUMN saved_memories TEXT NOT NULL DEFAULT ''")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun seedWelcome(db: SQLiteDatabase) {
@@ -58,15 +87,13 @@ class SmallPotatoDb(context: Context) :
             put("sender", Sender.BOT.name)
             put(
                 "text",
-                "Hey spud! 🥔 I'm Small Potato.\n\n" +
-                    "Dump anything on your mind here—type or tap the mic 🎤:\n" +
-                    "• \"Practice guitar for 10 mins\"\n" +
-                    "• \"Study math at 7pm\"\n" +
-                    "• \"Maybe learn sketching someday\"\n\n" +
-                    "Tip: Paste your Gemini key in Settings for smart sorting (works offline too!)."
+                "Hey! I'm Small Potato 🥔\n\n" +
+                    "Think of me like a friend you can text anytime—about how you're feeling, random things you noticed today, mental health check-ins, or ideas you want suggestions on.\n\n" +
+                    "Whenever you *do* want me to remember something or ping you later like a friend, just mention it naturally in chat (type or tap 🎤). And whenever you want smarter AI replies, paste your Gemini key in Settings!"
             )
             put("created_at_millis", System.currentTimeMillis())
             put("linked_task_ids", "")
+            put("saved_memories", "")
         }
         db.insert("messages", null, values)
     }
@@ -146,7 +173,6 @@ class SmallPotatoDb(context: Context) :
 
         if (candidates.isEmpty()) return emptyList()
 
-        // Prefer sparks not nudged in the last 6 hours, randomized for freshness
         val fresh = candidates.filter { (it.lastNudgedAtMillis ?: 0L) < sixHoursAgo }.shuffled()
         val stale = candidates.filter { (it.lastNudgedAtMillis ?: 0L) >= sixHoursAgo }.shuffled()
         return (fresh + stale).take(limit)
@@ -168,12 +194,78 @@ class SmallPotatoDb(context: Context) :
     }
 
     @Synchronized
+    fun insertMemory(memory: MemoryItem): Long {
+        // Avoid near-duplicate memory rows
+        val existing = getAllMemories()
+        val dup = existing.firstOrNull {
+            it.content.equals(memory.content.trim(), ignoreCase = true)
+        }
+        if (dup != null) return dup.id
+
+        val cv = ContentValues().apply {
+            put("content", memory.content.trim())
+            put("tag", memory.tag.trim().ifEmpty { "Observation" })
+            put("created_at_millis", memory.createdAtMillis)
+            if (memory.lastReferencedAtMillis != null) {
+                put("last_referenced_at_millis", memory.lastReferencedAtMillis)
+            } else {
+                putNull("last_referenced_at_millis")
+            }
+        }
+        return writableDatabase.insert("memories", null, cv)
+    }
+
+    @Synchronized
+    fun deleteMemory(id: Long) {
+        writableDatabase.delete("memories", "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun markMemoryReferenced(id: Long) {
+        val cv = ContentValues().apply {
+            put("last_referenced_at_millis", System.currentTimeMillis())
+        }
+        writableDatabase.update("memories", cv, "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun getAllMemories(): List<MemoryItem> {
+        val list = mutableListOf<MemoryItem>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM memories ORDER BY created_at_millis DESC",
+            null
+        ).use { cursor ->
+            val refIdx = cursor.getColumnIndexOrThrow("last_referenced_at_millis")
+            while (cursor.moveToNext()) {
+                list.add(
+                    MemoryItem(
+                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                        content = cursor.getString(cursor.getColumnIndexOrThrow("content")),
+                        tag = cursor.getString(cursor.getColumnIndexOrThrow("tag")),
+                        createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
+                        lastReferencedAtMillis = if (cursor.isNull(refIdx)) null else cursor.getLong(refIdx)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun pickMemoryToResurface(): MemoryItem? {
+        val memories = getAllMemories()
+        if (memories.isEmpty()) return null
+        return memories.minByOrNull { it.lastReferencedAtMillis ?: it.createdAtMillis }
+    }
+
+    @Synchronized
     fun insertMessage(message: ChatMessage): Long {
         val cv = ContentValues().apply {
             put("sender", message.sender.name)
             put("text", message.text)
             put("created_at_millis", message.createdAtMillis)
             put("linked_task_ids", message.linkedTaskIds.joinToString(","))
+            put("saved_memories", message.savedMemories.joinToString("\n"))
         }
         return writableDatabase.insert("messages", null, cv)
     }
@@ -185,17 +277,20 @@ class SmallPotatoDb(context: Context) :
             "SELECT * FROM messages ORDER BY created_at_millis ASC, id ASC",
             null
         ).use { cursor ->
+            val memCol = cursor.getColumnIndex("saved_memories")
             while (cursor.moveToNext()) {
                 val rawIds = cursor.getString(cursor.getColumnIndexOrThrow("linked_task_ids"))
-                val ids = rawIds.split(",")
-                    .mapNotNull { it.trim().toLongOrNull() }
+                val ids = rawIds.split(",").mapNotNull { it.trim().toLongOrNull() }
+                val rawMems = if (memCol >= 0) cursor.getString(memCol) ?: "" else ""
+                val mems = rawMems.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
                 list.add(
                     ChatMessage(
                         id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
                         sender = Sender.fromString(cursor.getString(cursor.getColumnIndexOrThrow("sender"))),
                         text = cursor.getString(cursor.getColumnIndexOrThrow("text")),
                         createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
-                        linkedTaskIds = ids
+                        linkedTaskIds = ids,
+                        savedMemories = mems
                     )
                 )
             }
@@ -262,6 +357,6 @@ class SmallPotatoDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "small_potato.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

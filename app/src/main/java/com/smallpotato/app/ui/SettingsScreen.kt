@@ -69,6 +69,7 @@ fun SettingsScreen(
     onClearChat: () -> Unit
 ) {
     val context = LocalContext.current
+    var botNameInput by remember(settings.botName) { mutableStateOf(settings.botName) }
     var apiKeyInput by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var modelInput by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     var customInstrInput by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
@@ -158,7 +159,18 @@ fun SettingsScreen(
         }
 
         // 2. Personality Switcher & Custom Instructions
-        SettingsSectionCard("2. Chatbot Personality & Custom Rules") {
+        SettingsSectionCard("2. Friend Name, Personality & Custom Rules") {
+            OutlinedTextField(
+                value = botNameInput,
+                onValueChange = {
+                    botNameInput = it
+                    onUpdateSettings { s -> s.copy(botName = it) }
+                },
+                label = { Text("Bot Name (shown in notifications & chat)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
             BotPersonality.entries.forEach { p ->
                 Row(
                     modifier = Modifier

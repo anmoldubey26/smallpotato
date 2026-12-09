@@ -13,10 +13,11 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.smallpotato.app.MainActivity
 import com.smallpotato.app.R
-import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.TaskItem
 
 object NotificationHelper {
@@ -26,10 +27,12 @@ object NotificationHelper {
     const val CHANNEL_TIMER_ONGOING = "sp_timer_ongoing"
     const val CHANNEL_TIMER_DONE = "sp_timer_done"
 
-    const val NOTIF_ID_CHECKIN = 1001
+    const val NOTIF_ID_CHAT_PING = 1001
     const val NOTIF_ID_RESURFACE = 1002
     const val NOTIF_ID_TIMER_ONGOING = 2001
     const val NOTIF_ID_TIMER_DONE = 2002
+
+    const val KEY_DIRECT_REPLY = "sp_direct_reply_text"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -37,18 +40,19 @@ object NotificationHelper {
 
         val sparks = NotificationChannel(
             CHANNEL_SPARKS,
-            "10-Min Sparks & Check-ins",
-            NotificationManager.IMPORTANCE_DEFAULT
+            "Friend Check-ins & Memories",
+            NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Gentle check-ins and forgotten idea nudges"
+            description = "Friendly chat-style nudges and memory pop-ups"
+            enableVibration(true)
         }
 
         val deep = NotificationChannel(
             CHANNEL_DEEP,
-            "Timed Reminders & Deep Tasks",
+            "Timed Reminders",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Scheduled task alerts and 15-min warm-up nudges"
+            description = "Scheduled reminders you asked for"
             enableVibration(true)
         }
 
@@ -92,140 +96,84 @@ object NotificationHelper {
         }
     }
 
+    /**
+     * Shows a WhatsApp-style friend message notification with inline Direct Reply (`RemoteInput`),
+     * plus optional quick 10m start / swap actions when a spark/task is involved.
+     */
     @SuppressLint("MissingPermission")
-    fun showSparkCheckInNotification(
+    fun showFriendChatNotification(
         context: Context,
-        picks: List<TaskItem>,
-        personality: BotPersonality
-    ) {
-        if (!hasNotificationPermission(context) || picks.isEmpty()) return
-        ensureChannels(context)
-
-        val top = picks.first()
-        val others = picks.drop(1)
-        val header = when (personality) {
-            BotPersonality.POTATO_PAL -> "🥔 Got ${top.estimatedMinutes} tiny minutes?"
-            BotPersonality.PLAYFUL_COACH -> "🔥 Quick ${top.estimatedMinutes}-min side quest?"
-            BotPersonality.CHILL_GENTLE -> "🌿 Whenever you're ready (${top.estimatedMinutes}m)"
-            BotPersonality.SHORT_PUNCHY -> "⏱ ${top.estimatedMinutes}m Spark Ready"
-            BotPersonality.CHAOS_POTATO -> "🥔⚡ Drop the doomscroll! ${top.estimatedMinutes}m?"
-        }
-
-        val expanded = buildString {
-            append("Try: ${top.title} (${top.category} • ${top.estimatedMinutes}m)")
-            if (others.isNotEmpty()) {
-                append("\n\nOr pick:")
-                others.forEach { append("\n• ${it.title} (${it.estimatedMinutes}m)") }
-            }
-            append("\n\nOnly ${top.estimatedMinutes} mins — stop guilt-free when it chimes!")
-        }
-
-        val startIntent = actionPendingIntent(
-            context,
-            reqCode = 301,
-            action = NotificationActionReceiver.ACTION_START_TIMER,
-            taskId = top.id,
-            notifId = NOTIF_ID_CHECKIN,
-            extraTitle = top.title,
-            extraMinutes = top.estimatedMinutes
-        )
-        val swapIntent = actionPendingIntent(
-            context,
-            reqCode = 302,
-            action = NotificationActionReceiver.ACTION_SWAP_SPARK,
-            taskId = top.id,
-            notifId = NOTIF_ID_CHECKIN
-        )
-        val skipIntent = actionPendingIntent(
-            context,
-            reqCode = 303,
-            action = NotificationActionReceiver.ACTION_NOT_TODAY,
-            taskId = top.id,
-            notifId = NOTIF_ID_CHECKIN
-        )
-
-        val notif = NotificationCompat.Builder(context, CHANNEL_SPARKS)
-            .setSmallIcon(R.drawable.ic_notification_potato)
-            .setContentTitle(header)
-            .setContentText("${top.title} (${top.category})")
-            .setStyle(NotificationCompat.BigTextStyle().bigText(expanded))
-            .setContentIntent(openAppIntent(context, "TASKS"))
-            .setAutoCancel(true)
-            .addAction(0, "Start ${top.estimatedMinutes}m", startIntent)
-            .addAction(0, "Swap", swapIntent)
-            .addAction(0, "Not today", skipIntent)
-            .build()
-
-        NotificationManagerCompat.from(context).notify(NOTIF_ID_CHECKIN, notif)
-    }
-
-    @SuppressLint("MissingPermission")
-    fun showDeepTaskNotification(
-        context: Context,
-        task: TaskItem,
-        phase: String,
-        warmupMins: Int
+        botName: String,
+        messageText: String,
+        notifId: Int = NOTIF_ID_CHAT_PING,
+        channelId: String = CHANNEL_SPARKS,
+        suggestedTask: TaskItem? = null,
+        includeSwapAction: Boolean = false,
+        userPreviousReply: String? = null
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val notifId = 5000 + (task.id % 4000).toInt()
-        val (title, body) = when (phase) {
-            AlarmReceiver.PHASE_WARMUP ->
-                "🥔 Heads-up: ${task.title} in ${warmupMins}m" to
-                    "No pressure to do the whole thing yet—just get your desk/tools ready!"
-            AlarmReceiver.PHASE_HALFWAY ->
-                "🥔 Halfway check-in: ${task.title}" to
-                    "Still rolling, stuck, or done? Tap below anytime."
-            else ->
-                "⏰ Time for: ${task.title}" to
-                    "Just start with page 1 / the first 10 minutes. Snooze 15m if you need a breather."
+        val mePerson = Person.Builder().setName("You").setKey("me").build()
+        val botPerson = Person.Builder().setName(botName.ifBlank { "Small Potato" }).setKey("bot").build()
+
+        val style = NotificationCompat.MessagingStyle(mePerson)
+        val now = System.currentTimeMillis()
+        if (!userPreviousReply.isNullOrBlank()) {
+            style.addMessage(userPreviousReply, now - 500L, mePerson)
         }
+        style.addMessage(messageText, now, botPerson)
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_DEEP)
+        val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
+            .setLabel("Reply to ${botPerson.name}...")
+            .build()
+
+        val replyAction = NotificationCompat.Action.Builder(
+            0,
+            "Reply",
+            replyPendingIntent(context, notifId, botPerson.name?.toString() ?: "Small Potato")
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification_potato)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(openAppIntent(context, "TASKS"))
+            .setStyle(style)
+            .setContentIntent(openAppIntent(context, "CHAT"))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
+            .addAction(replyAction)
 
-        if (phase == AlarmReceiver.PHASE_HALFWAY) {
+        if (suggestedTask != null && suggestedTask.id > 0L) {
+            val mins = if (suggestedTask.estimatedMinutes in 1..20) suggestedTask.estimatedMinutes else 10
             builder.addAction(
                 0,
-                "Done!",
-                actionPendingIntent(context, notifId + 1, NotificationActionReceiver.ACTION_MARK_DONE, task.id, notifId)
-            )
-            builder.addAction(
-                0,
-                "Snooze 15m",
-                actionPendingIntent(context, notifId + 2, NotificationActionReceiver.ACTION_SNOOZE_15M, task.id, notifId)
-            )
-        } else {
-            val btnMins = if (task.estimatedMinutes in 1..20) task.estimatedMinutes else 10
-            builder.addAction(
-                0,
-                "Start ${btnMins}m",
+                "Start ${mins}m",
                 actionPendingIntent(
-                    context,
-                    notifId + 1,
-                    NotificationActionReceiver.ACTION_START_TIMER,
-                    task.id,
-                    notifId,
-                    extraTitle = task.title,
-                    extraMinutes = btnMins
+                    context = context,
+                    reqCode = notifId * 10 + 1,
+                    action = NotificationActionReceiver.ACTION_START_TIMER,
+                    taskId = suggestedTask.id,
+                    notifId = notifId,
+                    extraTitle = suggestedTask.title,
+                    extraMinutes = mins
                 )
             )
+        }
+
+        if (includeSwapAction) {
             builder.addAction(
                 0,
-                "Snooze 15m",
-                actionPendingIntent(context, notifId + 2, NotificationActionReceiver.ACTION_SNOOZE_15M, task.id, notifId)
-            )
-            builder.addAction(
-                0,
-                "Not today",
-                actionPendingIntent(context, notifId + 3, NotificationActionReceiver.ACTION_NOT_TODAY, task.id, notifId)
+                "Another idea",
+                actionPendingIntent(
+                    context = context,
+                    reqCode = notifId * 10 + 2,
+                    action = NotificationActionReceiver.ACTION_SWAP_SPARK,
+                    taskId = suggestedTask?.id ?: -1L,
+                    notifId = notifId
+                )
             )
         }
 
@@ -233,49 +181,9 @@ object NotificationHelper {
     }
 
     @SuppressLint("MissingPermission")
-    fun showWeeklyResurfaceNotification(context: Context, idea: TaskItem) {
-        if (!hasNotificationPermission(context)) return
-        ensureChannels(context)
-
-        val body = "You promised yourself you'd try \"${idea.title}\". Still excited, want a 10-min try, or drop it guilt-free?"
-        val notif = NotificationCompat.Builder(context, CHANNEL_SPARKS)
-            .setSmallIcon(R.drawable.ic_notification_potato)
-            .setContentTitle("🥔 Forgotten Idea Check-in")
-            .setContentText(idea.title)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(openAppIntent(context, "TASKS"))
-            .setAutoCancel(true)
-            .addAction(
-                0,
-                "Try 10m",
-                actionPendingIntent(
-                    context,
-                    401,
-                    NotificationActionReceiver.ACTION_START_TIMER,
-                    idea.id,
-                    NOTIF_ID_RESURFACE,
-                    extraTitle = idea.title,
-                    extraMinutes = 10
-                )
-            )
-            .addAction(
-                0,
-                "Keep",
-                actionPendingIntent(context, 402, NotificationActionReceiver.ACTION_KEEP_IDEA, idea.id, NOTIF_ID_RESURFACE)
-            )
-            .addAction(
-                0,
-                "Let go",
-                actionPendingIntent(context, 403, NotificationActionReceiver.ACTION_DROP_IDEA, idea.id, NOTIF_ID_RESURFACE)
-            )
-            .build()
-
-        NotificationManagerCompat.from(context).notify(NOTIF_ID_RESURFACE, notif)
-    }
-
-    @SuppressLint("MissingPermission")
     fun showTimerCompleteNotification(
         context: Context,
+        botName: String,
         taskId: Long?,
         title: String,
         minutes: Int
@@ -283,20 +191,25 @@ object NotificationHelper {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
-        val body = "${minutes} mins done on \"$title\"! You are officially allowed to stop guilt-free (or keep going if you're in flow)."
+        val mePerson = Person.Builder().setName("You").setKey("me").build()
+        val botPerson = Person.Builder().setName(botName.ifBlank { "Small Potato" }).setKey("bot").build()
+        val text = "${minutes} mins done on \"$title\"! 🎉 You're officially allowed to stop guilt-free, or keep going if you're enjoying it."
+
+        val style = NotificationCompat.MessagingStyle(mePerson)
+            .addMessage(text, System.currentTimeMillis(), botPerson)
+
         val builder = NotificationCompat.Builder(context, CHANNEL_TIMER_DONE)
             .setSmallIcon(R.drawable.ic_notification_potato)
-            .setContentTitle("🎉 ${minutes}m Complete — Nice one, spud!")
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setStyle(style)
             .setContentIntent(openAppIntent(context, "TIMER"))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
 
         if (taskId != null && taskId > 0L) {
             builder.addAction(
                 0,
-                "Mark Done",
+                "Done ✓",
                 actionPendingIntent(
                     context,
                     701,
@@ -333,6 +246,25 @@ object NotificationHelper {
             openMode.hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun replyPendingIntent(context: Context, notifId: Int, botName: String): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_INLINE_REPLY
+            putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId)
+            putExtra(NotificationActionReceiver.EXTRA_TITLE, botName)
+        }
+        val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            0
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            8000 + notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
         )
     }
 

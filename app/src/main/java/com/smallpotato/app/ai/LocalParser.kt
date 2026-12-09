@@ -3,6 +3,7 @@ package com.smallpotato.app.ai
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import java.text.SimpleDateFormat
@@ -20,9 +21,15 @@ data class ParsedTaskDraft(
     val remindAtMillis: Long? = null
 )
 
+data class ParsedMemoryDraft(
+    val content: String,
+    val tag: String = "Observation"
+)
+
 data class BrainResult(
     val reply: String,
     val setEnergyMode: EnergyMode? = null,
+    val memoriesToSave: List<ParsedMemoryDraft> = emptyList(),
     val tasksToCreate: List<ParsedTaskDraft> = emptyList(),
     val completeTaskIds: List<Long> = emptyList(),
     val dropTaskIds: List<Long> = emptyList(),
@@ -41,28 +48,53 @@ object LocalParser {
         val text = input.trim()
         val lower = text.lowercase(Locale.getDefault())
 
-        // Detect quick energy mood flips
+        // 1. Check energy mood switches
         val energySwitch = when {
-            lower.contains("low energy") || lower.contains("fried") || lower.contains("exhausted") ||
-                lower.contains("tired today") || lower.contains("no brainpower") -> EnergyMode.LOW_ENERGY
-            lower.contains("normal energy") || lower.contains("feeling good") || lower.contains("high energy") ->
+            lower.contains("low energy") || lower.contains("brain fried") || lower.contains("exhausted") ||
+                lower.contains("no motivation") || lower.contains("zero motivation") -> EnergyMode.LOW_ENERGY
+            lower.contains("normal energy") || lower.contains("feeling energized") || lower.contains("ready to work") ->
                 EnergyMode.NORMAL
             else -> null
         }
 
-        if (energySwitch == EnergyMode.LOW_ENERGY && text.split(" ").size <= 6) {
+        // 2. Casual greetings / feelings / venting / questions (DO NOT force into a task!)
+        val isGreeting = lower in listOf("hi", "hey", "hello", "yo", "sup", "hii", "heyy") ||
+            lower.startsWith("how are you") || lower.startsWith("what's up")
+        if (isGreeting) {
             return BrainResult(
-                reply = personalityWrap(
+                reply = friendTone(
                     settings.personality,
-                    "Switched to Low Energy 🪫 Heavy study tasks are tucked away—only easy ${settings.defaultSparkMinutes}-min sparks for now.",
+                    "Hey! Good to hear from you. How's your head feeling right now—got a hundred ideas bouncing around, need to vent, or want a tiny 10-min distraction?",
                     fallbackNote
                 ),
-                setEnergyMode = EnergyMode.LOW_ENERGY,
                 usedFallback = true
             )
         }
 
-        // Detect request for a random spark
+        val isMentalHealthOrFeeling = lower.contains("i feel ") || lower.contains("feeling ") ||
+            lower.contains("stressed") || lower.contains("anxious") || lower.contains("overwhelmed") ||
+            lower.contains("unmotivated") || lower.contains("sad") || lower.contains("lonely") ||
+            lower.contains("depressed") || lower.contains("burned out") || lower.contains("burnt out") ||
+            lower.contains("can't focus") || lower.contains("cant focus") || lower.contains("stuck")
+        if (isMentalHealthOrFeeling && extractReminderMillis(lower) == null) {
+            val memory = ParsedMemoryDraft(
+                content = text.take(140),
+                tag = "Feeling"
+            )
+            val reply = if (lower.contains("unmotivated") || lower.contains("can't focus") || lower.contains("stuck")) {
+                "Honestly, days like that happen—especially when your brain is holding 50 tabs open at once. You don't have to force a massive work session right now. Want to just talk about what's weighing on you, or try one super low-pressure 10-min thing?"
+            } else {
+                "Hey, thank you for telling me instead of holding it all inside. Take a slow breath—you don't owe anyone perfection right now. Want to talk through what's going on, or keep things super light?"
+            }
+            return BrainResult(
+                reply = friendTone(settings.personality, reply, fallbackNote),
+                setEnergyMode = energySwitch,
+                memoriesToSave = listOf(memory),
+                usedFallback = true
+            )
+        }
+
+        // 3. Explicit request for ideas / what to do
         if (lower == "bored" || lower == "spark" || lower.contains("what should i do") ||
             lower.contains("give me a task") || lower.contains("pick something")
         ) {
@@ -74,21 +106,54 @@ object LocalParser {
                 }
             }
             val reply = if (sparks.isEmpty()) {
-                "You don't have any 10-min sparks saved yet! Tell me 2–3 tiny things (like 'guitar 10 mins' or 'quick sketch')."
+                "Hmm, I don't have many tiny sparks saved for you yet. Tell me 2 or 3 little things you actually enjoy messing around with (like guitar or sketching), and I'll keep them in my back pocket for days like this!"
             } else {
                 val picks = sparks.shuffled().take(3)
-                val listText = picks.mapIndexed { idx, item ->
-                    "${idx + 1}. ${item.title} (${item.estimatedMinutes}m)"
-                }.joinToString("\n")
-                "Got 10 minutes? Pick one guilt-free:\n$listText"
+                val listText = picks.map { "• ${it.title} (~${it.estimatedMinutes}m)" }.joinToString("\n")
+                "Alright, zero pressure—any of these sound decent right now?\n\n$listText\n\nOr we can just chat for a bit if your brain needs rest."
             }
             return BrainResult(
-                reply = personalityWrap(settings.personality, reply, fallbackNote),
+                reply = friendTone(settings.personality, reply, fallbackNote),
                 usedFallback = true
             )
         }
 
+        // 4. General questions (suggest adding/using Gemini key for full ChatGPT-like answers)
+        val looksLikeQuestion = lower.endsWith("?") || lower.startsWith("how ") || lower.startsWith("why ") ||
+            lower.startsWith("what ") || lower.startsWith("suggest") || lower.startsWith("give me ") ||
+            lower.startsWith("can you ")
+        if (looksLikeQuestion && !lower.contains("remind")) {
+            return BrainResult(
+                reply = friendTone(
+                    settings.personality,
+                    "I'd love to brainstorm properly on that—right now I'm running in offline mode so my full AI chat isn't connected. Paste your free Gemini key in Settings (or check your internet) and I can chat, suggest ideas, and help you think through anything!",
+                    fallbackNote
+                ),
+                usedFallback = true
+            )
+        }
+
+        // 5. Random observation vs actionable task/reminder
         val remindAt = extractReminderMillis(lower)
+        val hasActionCue = remindAt != null || lower.contains("remind") || lower.contains("need to ") ||
+            lower.contains("have to ") || lower.contains("10 min") || lower.contains("10m") ||
+            lower.contains("study") || lower.contains("guitar") || lower.contains("draw") ||
+            lower.contains("practice") || lower.contains("clean") || lower.contains("start ")
+
+        if (!hasActionCue) {
+            // Treat as an observation/memory rather than a rigid to-do!
+            return BrainResult(
+                reply = friendTone(
+                    settings.personality,
+                    "Ooh I saved that thought in memory for you so your brain doesn't have to keep holding onto it. Want to tell me more about it?",
+                    fallbackNote
+                ),
+                setEnergyMode = energySwitch,
+                memoriesToSave = listOf(ParsedMemoryDraft(content = text.take(180), tag = "Observation")),
+                usedFallback = true
+            )
+        }
+
         val bucket = detectBucket(lower, remindAt)
         val category = detectCategory(lower)
         val minutes = extractMinutes(lower, bucket, settings.defaultSparkMinutes)
@@ -105,24 +170,74 @@ object LocalParser {
 
         val timeText = remindAt?.let {
             val fmt = SimpleDateFormat("EEE h:mm a", Locale.getDefault())
-            " for ${fmt.format(Date(it))}"
+            " around ${fmt.format(Date(it))}"
         } ?: ""
 
         val baseReply = when (bucket) {
             TaskBucket.DEEP_TASK ->
-                "Locked in Deep Task: \"$cleanedTitle\" (~${minutes}m)$timeText. I'll ping you ${settings.deepWarmupMinutes}m before to ease in!"
+                "Got you—I'll text you like a friend$timeText about \"$cleanedTitle\" (plus a gentle ${settings.deepWarmupMinutes}-min heads-up so it doesn't sneak up on you)."
             TaskBucket.IDEA_VAULT ->
-                "Tucked \"$cleanedTitle\" safely into your Idea Vault ($category). Won't bug you today—we'll check back in later!"
+                "Noted! I tucked \"$cleanedTitle\" into my memory vault so you won't lose it—I'll bring it up gently another day."
             TaskBucket.MICRO_SPARK ->
-                "Saved \"$cleanedTitle\" ($category • ${minutes}m spark)$timeText. Tap Start ${minutes}m anytime you want a tiny win!"
+                "Sounds good! I'll keep \"$cleanedTitle\" in mind${if (timeText.isNotEmpty()) " and text you$timeText" else " for a chill ${minutes}-min window later"}."
         }
 
         return BrainResult(
-            reply = personalityWrap(settings.personality, baseReply, fallbackNote),
+            reply = friendTone(settings.personality, baseReply, fallbackNote),
             setEnergyMode = energySwitch,
             tasksToCreate = listOf(draft),
             usedFallback = true
         )
+    }
+
+    fun offlineProactiveFriendText(
+        personality: BotPersonality,
+        kind: ProactiveKind,
+        task: TaskItem?,
+        otherSparks: List<TaskItem>,
+        memory: MemoryItem?
+    ): String {
+        return when (kind) {
+            ProactiveKind.CHECKIN -> {
+                val main = task?.title ?: "something tiny"
+                val alt = otherSparks.firstOrNull()?.title
+                val altLine = if (alt != null) " (or maybe $alt?)" else ""
+                when (personality) {
+                    BotPersonality.PLAYFUL_COACH ->
+                        "Hey! Random friend check-in — any chance you've got 10 mins to mess around with $main$altLine? Zero stress if today's a chill day."
+                    BotPersonality.CHILL_GENTLE ->
+                        "Hey, just checking in on you gently. If you've got a quiet 10 minutes, maybe $main$altLine? Completely okay to skip and just rest too."
+                    BotPersonality.SHORT_PUNCHY ->
+                        "Yo, got 10 mins free for $main$altLine? Totally fine to pass."
+                    BotPersonality.CHAOS_POTATO ->
+                        "psst. your friendly neighborhood potato here 🥔 blink twice if you wanna do 10 mins of $main$altLine and then legally stop."
+                    BotPersonality.POTATO_PAL ->
+                        "Hey! Thought of you — feel like picking up $main for just 10 minutes$altLine? And if not, how's your day going?"
+                }
+            }
+
+            ProactiveKind.DEEP_WARMUP ->
+                "Hey, friendly heads-up — you wanted to start \"${task?.title ?: "your session"}\" in about 15 mins. No need to dive in yet, maybe just grab water and open your stuff!"
+
+            ProactiveKind.DEEP_MAIN ->
+                "Hey! Around now was when you planned to start \"${task?.title ?: "this"}\". Even starting for 10 messy minutes counts—how are you feeling about it right now?"
+
+            ProactiveKind.DEEP_HALFWAY ->
+                "Hey, quick mid-session wave 👋 How's \"${task?.title ?: "it"}\" going? Still rolling, stuck on something, or taking a breather?"
+
+            ProactiveKind.RESURFACE -> {
+                val text = memory?.content ?: task?.title ?: "that idea you mentioned"
+                "Hey, random memory pop-up! Remember when you told me: \"$text\"? Still curious about it, want a tiny 10-min try sometime, or ready to let it go?"
+            }
+        }
+    }
+
+    enum class ProactiveKind {
+        CHECKIN,
+        DEEP_WARMUP,
+        DEEP_MAIN,
+        DEEP_HALFWAY,
+        RESURFACE
     }
 
     private fun detectBucket(lower: String, remindAt: Long?): TaskBucket {
@@ -141,7 +256,7 @@ object LocalParser {
             lower.contains("deep") || (lower.contains("draw") && !mentionsShort && remindAt != null)
         if (mentionsDeep) return TaskBucket.DEEP_TASK
 
-        return if (remindAt != null) TaskBucket.MICRO_SPARK else TaskBucket.MICRO_SPARK
+        return TaskBucket.MICRO_SPARK
     }
 
     private fun detectCategory(lower: String): String {
@@ -174,15 +289,13 @@ object LocalParser {
         }
         return when (bucket) {
             TaskBucket.DEEP_TASK -> 60
-            TaskBucket.MICRO_SPARK -> defaultSpark
-            TaskBucket.IDEA_VAULT -> defaultSpark
+            TaskBucket.MICRO_SPARK, TaskBucket.IDEA_VAULT -> defaultSpark
         }
     }
 
     private fun extractReminderMillis(lower: String): Long? {
         val now = Calendar.getInstance()
 
-        // "in X minutes" / "in X hours"
         val relMin = Pattern.compile("\\bin\\s+(\\d+)\\s*(?:min|mins|minute|minutes|m)\\b").matcher(lower)
         if (relMin.find()) {
             val mins = relMin.group(1)?.toIntOrNull()
@@ -202,7 +315,6 @@ object LocalParser {
             }
         }
 
-        // "at 7pm" / "at 7:30 pm" / "at 19:00"
         val atMatcher = Pattern.compile("(?:at|@)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\b").matcher(lower)
         if (atMatcher.find()) {
             var hour = atMatcher.group(1)?.toIntOrNull() ?: return null
@@ -222,7 +334,6 @@ object LocalParser {
             if (lower.contains("tomorrow")) {
                 target.add(Calendar.DAY_OF_YEAR, 1)
             } else if (target.timeInMillis <= System.currentTimeMillis()) {
-                // If user said "at 7" and 7 AM passed, try 7 PM if no am/pm specified
                 if (amPm == null && hour in 1..11 && hour + 12 <= 23) {
                     target.set(Calendar.HOUR_OF_DAY, hour + 12)
                     if (target.timeInMillis <= System.currentTimeMillis()) {
@@ -265,19 +376,19 @@ object LocalParser {
         }.take(90)
     }
 
-    private fun personalityWrap(
+    private fun friendTone(
         personality: BotPersonality,
         body: String,
         fallbackNote: String?
     ): String {
         val prefix = when (personality) {
-            BotPersonality.POTATO_PAL -> "🥔 "
-            BotPersonality.PLAYFUL_COACH -> "🔥 "
-            BotPersonality.CHILL_GENTLE -> "🌿 "
+            BotPersonality.POTATO_PAL -> ""
+            BotPersonality.PLAYFUL_COACH -> ""
+            BotPersonality.CHILL_GENTLE -> ""
             BotPersonality.SHORT_PUNCHY -> ""
-            BotPersonality.CHAOS_POTATO -> "🥔⚡ "
+            BotPersonality.CHAOS_POTATO -> "🥔 "
         }
-        val suffix = if (!fallbackNote.isNullOrBlank()) "\n($fallbackNote)" else ""
+        val suffix = if (!fallbackNote.isNullOrBlank()) "\n\n($fallbackNote)" else ""
         return "$prefix$body$suffix"
     }
 }

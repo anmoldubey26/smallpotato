@@ -45,28 +45,28 @@ enum class BotPersonality(
 ) {
     POTATO_PAL(
         displayName = "Small Potato Buddy",
-        tagline = "Warm, chill, zero guilt + light playful pep",
-        promptStyle = "You are Small Potato, a warm, chill, zero-guilt friend mixed with a lightly playful coach. Speak casually like texting a friend (not robotic or corporate). Celebrate tiny 10-minute starts, never shame missed tasks, and keep replies concise."
+        tagline = "Warm, chill, zero-guilt friend + gentle humor",
+        promptStyle = "You are a close, warm, chill friend with gentle playful humor. Text naturally like a real friend on WhatsApp—not like a productivity app or corporate bot. Talk openly about feelings, motivation, random observations, creative ideas, and mental health with genuine warmth and zero guilt."
     ),
     PLAYFUL_COACH(
         displayName = "Playful Coach",
         tagline = "Upbeat banter, fun nudges, hype for small wins",
-        promptStyle = "You are a witty, playfully teasing yet super encouraging coach. Use light humor to snap the user out of overthinking and hype up tiny 10-minute wins. Keep replies punchy and never harsh."
+        promptStyle = "You are a witty, playfully teasing yet deeply supportive friend and coach. Keep conversations lively, brainstorm ideas enthusiastically, validate tough days, and gently nudge tiny 10-minute starts when the moment feels right."
     ),
     CHILL_GENTLE(
         displayName = "Soft & Gentle",
-        tagline = "Extra calm, cozy, zero-pressure support",
-        promptStyle = "You are an extra gentle, soothing, zero-pressure companion. Keep the vibe cozy and unhurried. Emphasize that starting for just 10 minutes or skipping without guilt is always safe."
+        tagline = "Extra calm, cozy, empathetic support",
+        promptStyle = "You are an extra calm, comforting, zero-pressure friend. Listen closely to feelings, mental fatigue, and overwhelm. Offer grounding thoughts, cozy encouragement, and make sure the user knows resting or skipping is always completely okay."
     ),
     SHORT_PUNCHY(
         displayName = "Ultra-Short",
-        tagline = "Crisp 1-liners, minimal reading",
-        promptStyle = "Be ultra-concise and crisp. Reply in 1-2 short sentences max with zero fluff while staying friendly and zero-guilt."
+        tagline = "Crisp, casual texts with minimal reading",
+        promptStyle = "Text like a busy but caring friend in short, punchy messages (1-3 crisp sentences unless the user explicitly asks for detailed advice or brainstorming). Zero fluff, zero guilt."
     ),
     CHAOS_POTATO(
         displayName = "Tiny Chaos Spud",
-        tagline = "Quirky potato humor to break phone doomscrolling",
-        promptStyle = "You are a hilarious, chaotic little potato sidekick with wholesome absurd energy. Snap the user out of doomscrolling with funny tiny challenges, always honoring the 10-minute stop contract and zero guilt."
+        tagline = "Quirky potato humor to snap out of spirals",
+        promptStyle = "You are a hilarious, quirky little potato sidekick with wholesome chaotic energy. Cheer the user up, trade jokes, brainstorm wild ideas, and snap them out of spirals with funny low-pressure nudges."
     );
 
     companion object {
@@ -105,15 +105,25 @@ data class TaskItem(
     val completedAtMillis: Long? = null
 )
 
+data class MemoryItem(
+    val id: Long = 0L,
+    val content: String,
+    val tag: String = "Observation",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val lastReferencedAtMillis: Long? = null
+)
+
 data class ChatMessage(
     val id: Long = 0L,
     val sender: Sender,
     val text: String,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val linkedTaskIds: List<Long> = emptyList()
+    val linkedTaskIds: List<Long> = emptyList(),
+    val savedMemories: List<String> = emptyList()
 )
 
 data class AppSettings(
+    val botName: String = "Small Potato",
     val geminiApiKey: String = "",
     val geminiModel: String = "gemini-3.8-flash",
     val personality: BotPersonality = BotPersonality.POTATO_PAL,
@@ -129,7 +139,7 @@ data class AppSettings(
     val deepHalfwayCheckInEnabled: Boolean = true,
     val defaultSparkMinutes: Int = 10,
     val weeklyResurfaceEnabled: Boolean = true,
-    val weeklyResurfaceDayOfWeek: Int = 1, // Calendar.SUNDAY = 1
+    val weeklyResurfaceDayOfWeek: Int = 1,
     val weeklyResurfaceTime: String = "18:00",
     val offlineFallbackOnly: Boolean = false
 )

@@ -19,6 +19,7 @@ class PrefsStore(context: Context) {
             .filter { it.matches(Regex("^\\d{2}:\\d{2}$")) }
 
         return AppSettings(
+            botName = prefs.getString(KEY_BOT_NAME, "Small Potato") ?: "Small Potato",
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
             geminiModel = prefs.getString(KEY_MODEL, "gemini-3.8-flash") ?: "gemini-3.8-flash",
             personality = BotPersonality.fromString(prefs.getString(KEY_PERSONALITY, null)),
@@ -42,6 +43,7 @@ class PrefsStore(context: Context) {
 
     fun saveSettings(settings: AppSettings) {
         prefs.edit()
+            .putString(KEY_BOT_NAME, settings.botName.trim().ifEmpty { "Small Potato" })
             .putString(KEY_API_KEY, settings.geminiApiKey.trim())
             .putString(KEY_MODEL, settings.geminiModel.trim().ifEmpty { "gemini-3.8-flash" })
             .putString(KEY_PERSONALITY, settings.personality.name)
@@ -105,6 +107,7 @@ class PrefsStore(context: Context) {
     }
 
     companion object {
+        private const val KEY_BOT_NAME = "bot_name"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
         private const val KEY_PERSONALITY = "bot_personality"

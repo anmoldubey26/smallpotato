@@ -130,7 +130,7 @@ fun ChatScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "🥔 Small Potato",
+                            text = "🥔 ${settings.botName.ifBlank { "Small Potato" }}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -344,7 +344,7 @@ fun ChatScreen(
             }
         }
 
-        // Offline Quick-Add & Surprise Me Strip
+        // Quick Conversation Starters & Mood Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -353,24 +353,23 @@ fun ChatScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AssistChip(
+                onClick = { onSendMessage("Hey, I'm feeling unmotivated today and have too much in my head.") },
+                label = { Text("Low motivation") }
+            )
+            AssistChip(
                 onClick = onSurpriseMe,
                 leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(16.dp)) },
-                label = { Text("Pick 10m Spark") }
+                label = { Text("10m idea") }
             )
             AssistChip(
                 onClick = { quickAddBucket = TaskBucket.MICRO_SPARK },
                 leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp)) },
-                label = { Text("10m Spark") }
-            )
-            AssistChip(
-                onClick = { quickAddBucket = TaskBucket.DEEP_TASK },
-                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp)) },
-                label = { Text("Deep Task") }
+                label = { Text("Quick reminder") }
             )
             AssistChip(
                 onClick = { quickAddBucket = TaskBucket.IDEA_VAULT },
                 leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(16.dp)) },
-                label = { Text("Idea") }
+                label = { Text("Save thought") }
             )
         }
 
@@ -388,7 +387,7 @@ fun ChatScreen(
                 OutlinedTextField(
                     value = draftText,
                     onValueChange = onDraftChange,
-                    placeholder = { Text("Dump an idea, task, or time...") },
+                    placeholder = { Text("Text ${settings.botName.ifBlank { "Small Potato" }} anything...") },
                     maxLines = 4,
                     shape = RoundedCornerShape(22.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -495,6 +494,26 @@ private fun ChatBubble(
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                     }
                 )
+            }
+        }
+
+        if (message.savedMemories.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            message.savedMemories.forEach { mem ->
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .padding(bottom = 2.dp)
+                ) {
+                    Text(
+                        text = "💭 Remembered: $mem",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
 

@@ -3,9 +3,15 @@ package com.smallpotato.app.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.smallpotato.app.ai.GeminiBrain
+import com.smallpotato.app.ai.LocalParser
 import com.smallpotato.app.data.AppRepository
 import com.smallpotato.app.model.ActiveTimerState
+import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class AlarmReceiver : BroadcastReceiver() {
 
@@ -14,50 +20,6 @@ class AlarmReceiver : BroadcastReceiver() {
         val settings = repo.settings.value
 
         when (intent.action) {
-            ACTION_TASK_REMINDER -> {
-                val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
-                val phase = intent.getStringExtra(EXTRA_PHASE) ?: PHASE_MAIN
-                val task = repo.db.getTaskById(taskId) ?: return
-                if (task.status != TaskStatus.ACTIVE) return
-
-                NotificationHelper.showDeepTaskNotification(
-                    context = context,
-                    task = task,
-                    phase = phase,
-                    warmupMins = settings.deepWarmupMinutes
-                )
-                val updated = when (phase) {
-                    PHASE_WARMUP -> task.copy(deepWarmupSent = true, lastNudgedAtMillis = System.currentTimeMillis())
-                    PHASE_HALFWAY -> task.copy(deepHalfwaySent = true, lastNudgedAtMillis = System.currentTimeMillis())
-                    else -> task.copy(lastNudgedAtMillis = System.currentTimeMillis())
-                }
-                repo.db.updateTask(updated)
-                repo.refreshAll()
-            }
-
-            ACTION_CHECKIN -> {
-                ReminderScheduler.reschedulePeriodicAlarms(context)
-                if (!settings.checkInsEnabled || ReminderScheduler.isInsideQuietHours(settings)) return
-
-                val picks = repo.db.getSparkSuggestions(settings.energyMode, limit = 3)
-                if (picks.isNotEmpty()) {
-                    NotificationHelper.showSparkCheckInNotification(context, picks, settings.personality)
-                    val top = picks.first()
-                    repo.db.updateTask(top.copy(lastNudgedAtMillis = System.currentTimeMillis()))
-                    repo.refreshAll()
-                }
-            }
-
-            ACTION_RESURFACE -> {
-                ReminderScheduler.reschedulePeriodicAlarms(context)
-                if (!settings.weeklyResurfaceEnabled || ReminderScheduler.isInsideQuietHours(settings)) return
-
-                val candidate = repo.db.getResurfaceCandidates(limit = 1).firstOrNull() ?: return
-                NotificationHelper.showWeeklyResurfaceNotification(context, candidate)
-                repo.db.updateTask(candidate.copy(lastNudgedAtMillis = System.currentTimeMillis()))
-                repo.refreshAll()
-            }
-
             ACTION_TIMER_BACKUP -> {
                 val timer = repo.prefs.loadActiveTimer()
                 if (timer.isRunning && timer.endTimeMillis <= System.currentTimeMillis() + 2_000L) {
@@ -65,8 +27,147 @@ class AlarmReceiver : BroadcastReceiver() {
                     val title = intent.getStringExtra(EXTRA_TIMER_TITLE) ?: timer.title
                     val mins = intent.getIntExtra(EXTRA_TIMER_MINUTES, 10)
                     repo.setTimerState(ActiveTimerState(isRunning = false))
-                    NotificationHelper.showTimerCompleteNotification(context, taskId, title, mins)
+                    NotificationHelper.showTimerCompleteNotification(context, settings.botName, taskId, title, mins)
                 }
+                return
+            }
+        }
+
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                when (intent.action) {
+                    ACTION_TASK_REMINDER -> {
+                        val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+                        val phase = intent.getStringExtra(EXTRA_PHASE) ?: PHASE_MAIN
+                        val task = repo.db.getTaskById(taskId) ?: return@launch
+                        if (task.status != TaskStatus.ACTIVE) return@launch
+
+                        val kind = when (phase) {
+                            PHASE_WARMUP -> LocalParser.ProactiveKind.DEEP_WARMUP
+                            PHASE_HALFWAY -> LocalParser.ProactiveKind.DEEP_HALFWAY
+                            else -> LocalParser.ProactiveKind.DEEP_MAIN
+                        }
+                        val friendText = GeminiBrain.generateProactiveFriendMessageSync(
+                            kind = kind,
+                            settings = settings,
+                            task = task,
+                            otherSparks = emptyList(),
+                            memory = null,
+                            recentMessages = repo.db.getMessages()
+                        )
+
+                        repo.addMessage(Sender.BOT, friendText, linkedTaskIds = listOf(task.id))
+                        val notifId = 5000 + (task.id % 4000).toInt()
+                        NotificationHelper.showFriendChatNotification(
+                            context = context,
+                            botName = settings.botName,
+                            messageText = friendText,
+                            notifId = notifId,
+                            channelId = NotificationHelper.CHANNEL_DEEP,
+                            suggestedTask = task,
+                            includeSwapAction = false
+                        )
+
+                        val updated = when (phase) {
+                            PHASE_WARMUP -> task.copy(deepWarmupSent = true, lastNudgedAtMillis = System.currentTimeMillis())
+                            PHASE_HALFWAY -> task.copy(deepHalfwaySent = true, lastNudgedAtMillis = System.currentTimeMillis())
+                            else -> task.copy(lastNudgedAtMillis = System.currentTimeMillis())
+                        }
+                        repo.db.updateTask(updated)
+                        repo.refreshAll()
+                    }
+
+                    ACTION_CHECKIN -> {
+                        ReminderScheduler.reschedulePeriodicAlarms(context)
+                        if (!settings.checkInsEnabled || ReminderScheduler.isInsideQuietHours(settings)) return@launch
+
+                        val picks = repo.db.getSparkSuggestions(settings.energyMode, limit = 3)
+                        val top = picks.firstOrNull()
+                        val memory = if (top == null) repo.db.pickMemoryToResurface() else null
+
+                        val kind = if (top != null) {
+                            LocalParser.ProactiveKind.CHECKIN
+                        } else if (memory != null) {
+                            LocalParser.ProactiveKind.RESURFACE
+                        } else {
+                            // Even with empty sparks/memories, send a warm friend check-in!
+                            LocalParser.ProactiveKind.CHECKIN
+                        }
+
+                        val friendText = if (top == null && memory == null) {
+                            "Hey! Just checking in—how's your head feeling right now? Anything random on your mind?"
+                        } else {
+                            GeminiBrain.generateProactiveFriendMessageSync(
+                                kind = kind,
+                                settings = settings,
+                                task = top,
+                                otherSparks = picks.drop(1),
+                                memory = memory,
+                                recentMessages = repo.db.getMessages()
+                            )
+                        }
+
+                        repo.addMessage(
+                            Sender.BOT,
+                            friendText,
+                            linkedTaskIds = listOfNotNull(top?.id)
+                        )
+                        NotificationHelper.showFriendChatNotification(
+                            context = context,
+                            botName = settings.botName,
+                            messageText = friendText,
+                            notifId = NotificationHelper.NOTIF_ID_CHAT_PING,
+                            channelId = NotificationHelper.CHANNEL_SPARKS,
+                            suggestedTask = top,
+                            includeSwapAction = picks.size > 1
+                        )
+                        top?.let {
+                            repo.db.updateTask(it.copy(lastNudgedAtMillis = System.currentTimeMillis()))
+                        }
+                        memory?.let { repo.db.markMemoryReferenced(it.id) }
+                        repo.refreshAll()
+                    }
+
+                    ACTION_RESURFACE -> {
+                        ReminderScheduler.reschedulePeriodicAlarms(context)
+                        if (!settings.weeklyResurfaceEnabled || ReminderScheduler.isInsideQuietHours(settings)) return@launch
+
+                        val memory = repo.db.pickMemoryToResurface()
+                        val candidateTask = repo.db.getResurfaceCandidates(limit = 1).firstOrNull()
+                        if (memory == null && candidateTask == null) return@launch
+
+                        val friendText = GeminiBrain.generateProactiveFriendMessageSync(
+                            kind = LocalParser.ProactiveKind.RESURFACE,
+                            settings = settings,
+                            task = candidateTask,
+                            otherSparks = emptyList(),
+                            memory = memory,
+                            recentMessages = repo.db.getMessages()
+                        )
+                        repo.addMessage(
+                            Sender.BOT,
+                            friendText,
+                            linkedTaskIds = listOfNotNull(candidateTask?.id)
+                        )
+                        NotificationHelper.showFriendChatNotification(
+                            context = context,
+                            botName = settings.botName,
+                            messageText = friendText,
+                            notifId = NotificationHelper.NOTIF_ID_RESURFACE,
+                            channelId = NotificationHelper.CHANNEL_SPARKS,
+                            suggestedTask = candidateTask,
+                            includeSwapAction = false
+                        )
+                        candidateTask?.let {
+                            repo.db.updateTask(it.copy(lastNudgedAtMillis = System.currentTimeMillis()))
+                        }
+                        memory?.let { repo.db.markMemoryReferenced(it.id) }
+                        repo.refreshAll()
+                    }
+                }
+            } finally {
+                pendingResult.finish()
             }
         }
     }

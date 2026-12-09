@@ -91,9 +91,16 @@ class TimerForegroundService : Service() {
     private fun finishTimer() {
         handler.removeCallbacks(tickRunnable)
         ReminderScheduler.cancelTimerBackup(this)
-        AppRepository.get(this).setTimerState(ActiveTimerState(isRunning = false))
+        val repo = AppRepository.get(this)
+        val botName = repo.settings.value.botName
+        repo.setTimerState(ActiveTimerState(isRunning = false))
         stopForeground(STOP_FOREGROUND_REMOVE)
-        NotificationHelper.showTimerCompleteNotification(this, taskId, taskTitle, timerMinutes)
+        repo.addMessage(
+            com.smallpotato.app.model.Sender.BOT,
+            "🎉 ${timerMinutes} mins done on \"$taskTitle\"! You kept your promise—feel free to stop completely guilt-free, or keep going if you're in flow.",
+            linkedTaskIds = listOfNotNull(taskId)
+        )
+        NotificationHelper.showTimerCompleteNotification(this, botName, taskId, taskTitle, timerMinutes)
         stopSelf()
     }
 

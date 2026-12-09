@@ -4,22 +4,26 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.smallpotato.app.ai.GeminiBrain
+import com.smallpotato.app.ai.LocalParser
 import com.smallpotato.app.data.AppRepository
 import com.smallpotato.app.model.ActiveTimerState
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
 import com.smallpotato.app.notifications.NotificationHelper
 import com.smallpotato.app.notifications.TimerForegroundService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class TimerCompletedPrompt(
     val taskId: Long?,
@@ -33,6 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext get() = getApplication<Application>()
 
     val tasks: StateFlow<List<TaskItem>> = repo.tasks
+    val memories: StateFlow<List<MemoryItem>> = repo.memories
     val messages = repo.messages
     val settings: StateFlow<AppSettings> = repo.settings
     val timerState: StateFlow<ActiveTimerState> = repo.timerState
@@ -112,17 +117,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val currentSettings = repo.settings.value
                 val activeTasks = repo.db.getActiveTasks()
+                val allMemories = repo.db.getAllMemories()
                 val recentMessages = repo.db.getMessages()
 
                 val result = GeminiBrain.processUserMessage(
                     userText = text,
                     settings = currentSettings,
                     activeTasks = activeTasks,
+                    memories = allMemories,
                     recentMessages = recentMessages
                 )
 
                 result.setEnergyMode?.let { mode ->
                     repo.setEnergyMode(mode)
+                }
+
+                val savedMemTexts = result.memoriesToSave.map { mem ->
+                    repo.addMemory(mem.content, mem.tag)
+                    mem.content
                 }
 
                 val createdIds = mutableListOf<Long>()
@@ -147,7 +159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repo.markTaskStatus(id, TaskStatus.DROPPED)
                 }
 
-                repo.addMessage(Sender.BOT, result.reply, createdIds)
+                repo.addMessage(Sender.BOT, result.reply, createdIds, savedMemTexts)
 
                 result.startTimerTaskId?.let { id ->
                     repo.db.getTaskById(id)?.let { t ->
@@ -311,34 +323,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun triggerTestCheckIn() {
-        val current = repo.settings.value
-        val picks = repo.db.getSparkSuggestions(current.energyMode, limit = 3).ifEmpty {
-            listOf(
-                TaskItem(
-                    id = -1L,
-                    title = "Stretch or grab water (Sample Spark)",
-                    bucket = TaskBucket.MICRO_SPARK,
-                    category = "Sample",
-                    estimatedMinutes = current.defaultSparkMinutes
-                )
-            )
+    fun addMemoryManually(content: String, tag: String) {
+        if (content.isNotBlank()) {
+            repo.addMemory(content, tag)
         }
-        NotificationHelper.showSparkCheckInNotification(appContext, picks, current.personality)
-        _statusBanner.value = "Sent a test spark notification — pull down your shade!"
+    }
+
+    fun deleteMemory(memoryId: Long) {
+        repo.deleteMemory(memoryId)
+    }
+
+    fun triggerTestCheckIn() {
+        viewModelScope.launch {
+            val current = repo.settings.value
+            val picks = withContext(Dispatchers.IO) {
+                repo.db.getSparkSuggestions(current.energyMode, limit = 3)
+            }.ifEmpty {
+                listOf(
+                    TaskItem(
+                        id = -1L,
+                        title = "messing around on guitar or stretching",
+                        bucket = TaskBucket.MICRO_SPARK,
+                        category = "Sample",
+                        estimatedMinutes = current.defaultSparkMinutes
+                    )
+                )
+            }
+            val top = picks.first()
+            val friendText = withContext(Dispatchers.IO) {
+                GeminiBrain.generateProactiveFriendMessageSync(
+                    kind = LocalParser.ProactiveKind.CHECKIN,
+                    settings = current,
+                    task = top,
+                    otherSparks = picks.drop(1),
+                    memory = null,
+                    recentMessages = repo.db.getMessages()
+                )
+            }
+            repo.addMessage(Sender.BOT, friendText, linkedTaskIds = if (top.id > 0L) listOf(top.id) else emptyList())
+            NotificationHelper.showFriendChatNotification(
+                context = appContext,
+                botName = current.botName,
+                messageText = friendText,
+                notifId = NotificationHelper.NOTIF_ID_CHAT_PING,
+                channelId = NotificationHelper.CHANNEL_SPARKS,
+                suggestedTask = top.takeIf { it.id > 0L },
+                includeSwapAction = picks.size > 1
+            )
+            _statusBanner.value = "Sent a friend-style text notification — pull down your shade!"
+        }
     }
 
     fun triggerTestResurface() {
-        val candidate = repo.db.getResurfaceCandidates(limit = 1).firstOrNull()
-            ?: TaskItem(
-                id = -1L,
-                title = "Learn that song you saved (Sample Idea)",
-                bucket = TaskBucket.IDEA_VAULT,
-                category = "Sample",
-                estimatedMinutes = 10
+        viewModelScope.launch {
+            val current = repo.settings.value
+            val memory = withContext(Dispatchers.IO) { repo.db.pickMemoryToResurface() }
+            val candidate = withContext(Dispatchers.IO) { repo.db.getResurfaceCandidates(limit = 1).firstOrNull() }
+                ?: if (memory == null) {
+                    TaskItem(
+                        id = -1L,
+                        title = "that creative idea you noticed earlier",
+                        bucket = TaskBucket.IDEA_VAULT,
+                        category = "Sample",
+                        estimatedMinutes = 10
+                    )
+                } else null
+
+            val friendText = withContext(Dispatchers.IO) {
+                GeminiBrain.generateProactiveFriendMessageSync(
+                    kind = LocalParser.ProactiveKind.RESURFACE,
+                    settings = current,
+                    task = candidate,
+                    otherSparks = emptyList(),
+                    memory = memory,
+                    recentMessages = repo.db.getMessages()
+                )
+            }
+            repo.addMessage(Sender.BOT, friendText, linkedTaskIds = listOfNotNull(candidate?.id?.takeIf { it > 0L }))
+            NotificationHelper.showFriendChatNotification(
+                context = appContext,
+                botName = current.botName,
+                messageText = friendText,
+                notifId = NotificationHelper.NOTIF_ID_RESURFACE,
+                channelId = NotificationHelper.CHANNEL_SPARKS,
+                suggestedTask = candidate?.takeIf { it.id > 0L },
+                includeSwapAction = false
             )
-        NotificationHelper.showWeeklyResurfaceNotification(appContext, candidate)
-        _statusBanner.value = "Sent a sample weekly idea check-in!"
+            _statusBanner.value = "Sent a sample friend memory nudge!"
+        }
     }
 
     fun clearChat() {

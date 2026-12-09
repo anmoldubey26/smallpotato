@@ -19,7 +19,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import com.smallpotato.app.model.TaskStatus
 
 enum class AppTab(val label: String) {
     CHAT("Chat"),
@@ -43,6 +42,7 @@ fun SmallPotatoRoot(
     onStartVoiceTyping: () -> Unit
 ) {
     val tasks by viewModel.tasks.collectAsState()
+    val memories by viewModel.memories.collectAsState()
     val messages by viewModel.messages.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val timerState by viewModel.timerState.collectAsState()
@@ -84,7 +84,7 @@ fun SmallPotatoRoot(
                     selected = selectedTab == AppTab.TASKS,
                     onClick = { onSelectTab(AppTab.TASKS) },
                     icon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
-                    label = { Text("Sparks (${tasks.count { it.status == TaskStatus.ACTIVE }})") }
+                    label = { Text("Memory") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == AppTab.TIMER,
@@ -138,6 +138,7 @@ fun SmallPotatoRoot(
 
                 AppTab.TASKS -> TasksScreen(
                     tasks = tasks,
+                    memories = memories,
                     settings = settings,
                     onStartTimer = { t ->
                         viewModel.startTimer(t, t.title, t.estimatedMinutes)
@@ -151,7 +152,9 @@ fun SmallPotatoRoot(
                     onConvertToSpark = { viewModel.convertToSpark(it) },
                     onQuickAddOffline = { title, bucket, cat, mins ->
                         viewModel.quickAddOffline(title, bucket, cat, mins, null)
-                    }
+                    },
+                    onAddMemory = { content, tag -> viewModel.addMemoryManually(content, tag) },
+                    onDeleteMemory = { id -> viewModel.deleteMemory(id) }
                 )
 
                 AppTab.TIMER -> TimerScreen(
