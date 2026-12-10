@@ -2,6 +2,9 @@
 -keep class com.smallpotato.app.model.** { *; }
 -keep class com.smallpotato.app.notifications.** { *; }
 -keep class com.smallpotato.app.widget.** { *; }
+-keep class com.smallpotato.app.ui.MainViewModel {
+    public <init>(android.app.Application);
+}
 -keepclassmembers class * extends android.content.BroadcastReceiver {
     public void onReceive(android.content.Context, android.content.Intent);
 }

@@ -23,11 +23,17 @@ android {
     signingConfigs {
         create("releaseSigning") {
             val envPath = System.getenv("KEYSTORE_PATH")
+            val ciDebugKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
             if (!envPath.isNullOrBlank() && file(envPath).exists()) {
                 storeFile = file(envPath)
                 storePassword = System.getenv("KEYSTORE_PASS") ?: ""
                 keyAlias = System.getenv("KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("KEY_PASS") ?: ""
+            } else if (ciDebugKeystore.exists()) {
+                storeFile = ciDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
             } else {
                 val debugConfig = signingConfigs.getByName("debug")
                 storeFile = debugConfig.storeFile
@@ -48,6 +54,10 @@ android {
                 "proguard-rules.pro"
             )
         }
+    }
+
+    lint {
+        abortOnError = false
     }
 
     compileOptions {

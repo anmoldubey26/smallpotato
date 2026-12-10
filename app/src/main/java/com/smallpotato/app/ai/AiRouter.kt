@@ -332,7 +332,9 @@ object AiRouter {
             try {
                 val res = when (prov) {
                     AiProvider.GEMINI -> {
-                        val c = JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                        val c = JSONArray().put(
+                            JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                        )
                         GeminiBrain.streamGemini(key, model, "Summarize neutrally and insightfully.", c, stream = false) {}
                     }
                     else -> {
