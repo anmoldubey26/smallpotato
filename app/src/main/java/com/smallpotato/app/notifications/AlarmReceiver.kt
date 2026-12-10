@@ -87,8 +87,11 @@ class AlarmReceiver : BroadcastReceiver() {
                             task = task,
                             otherSparks = emptyList(),
                             memory = null,
-                            recentMessages = repo.db.getRecentMessages(activeThreadId, 10)
+                            recentMessages = emptyList()
                         )
+                        if (settings.ecoTokenSaver && !settings.aiBackgroundNudges) {
+                            repo.recordLocalTokenSave()
+                        }
 
                         val isAggressiveTask = phase == PHASE_MAIN &&
                             (settings.aggressiveLevel == AggressiveReminderLevel.ALL_ACTIVE ||
@@ -162,8 +165,11 @@ class AlarmReceiver : BroadcastReceiver() {
                             task = task,
                             otherSparks = emptyList(),
                             memory = null,
-                            recentMessages = repo.db.getRecentMessages(activeThreadId, 10)
+                            recentMessages = emptyList()
                         )
+                        if (settings.ecoTokenSaver && !settings.aiBackgroundNudges) {
+                            repo.recordLocalTokenSave()
+                        }
                         repo.addMessage(Sender.BOT, friendText, threadId = activeThreadId, linkedTaskIds = listOf(task.id))
                         val notifId = 5000 + (task.id % 4000).toInt()
                         NotificationHelper.showFriendChatNotification(
@@ -203,8 +209,12 @@ class AlarmReceiver : BroadcastReceiver() {
                                 task = top,
                                 otherSparks = picks.drop(1),
                                 memory = memory,
-                                recentMessages = repo.db.getRecentMessages(activeThreadId, 10)
-                            )
+                                recentMessages = emptyList()
+                            ).also {
+                                if (settings.ecoTokenSaver && !settings.aiBackgroundNudges) {
+                                    repo.recordLocalTokenSave()
+                                }
+                            }
                         }
 
                         repo.addMessage(
@@ -249,8 +259,11 @@ class AlarmReceiver : BroadcastReceiver() {
                             task = topTask,
                             otherSparks = taskList.drop(1),
                             memory = topMem,
-                            recentMessages = repo.db.getRecentMessages(activeThreadId, 10)
+                            recentMessages = emptyList()
                         )
+                        if (settings.ecoTokenSaver && !settings.aiBackgroundNudges) {
+                            repo.recordLocalTokenSave()
+                        }
                         repo.addMessage(
                             Sender.BOT,
                             friendText,

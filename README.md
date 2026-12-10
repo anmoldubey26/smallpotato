@@ -11,6 +11,7 @@ A chat-first, ADHD-friendly Android AI companion, memory vault, and accountabili
 - **Upgraded Voice Typing & Notebook OCR:** Record voice naturally (including pauses) via **Groq Whisper** (`whisper-large-v3-turbo`) with instant Android native speech fallback, or snap/pick a photo of handwritten notebook notes to extract tasks and memories via AI Vision.
 - **Customizable Forgotten Idea Check-In:** Pick any **1–7 days** of the week, check-in time, item count, and source filter.
 - **Adaptive Pattern Learning & JSON Backup:** Tracks peak focus hours and completions locally to adapt tone and timing, plus full **Export / Import Backup (`.json`)** in Settings.
+- **Eco Token Saver & Usage Meter (v2.1):** Automatically turns off hidden Gemini thinking tokens (`thinkingLevel: "minimal"` / `thinkingBudget: 0`), filters context to relevant tasks & memories only, trims chat history to a strict token budget, cools down throttled (`429`) models, runs quick commands & background nudges locally for 0 tokens, and shows live daily token & call counts in Settings.
 - **Release Optimization:** Paginated SQLite message loading, isolated chat composer state, R8 code/resource shrinking, and signed Release APK builds.
 
 ## Building the APK via GitHub Actions

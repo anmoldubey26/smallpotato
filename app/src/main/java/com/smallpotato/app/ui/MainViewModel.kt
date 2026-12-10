@@ -54,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val hasOlderMessages = repo.hasOlderMessages
     val settings: StateFlow<AppSettings> = repo.settings
     val patternProfile = repo.patternProfile
+    val tokenUsage = repo.tokenUsage
     val timerState: StateFlow<ActiveTimerState> = repo.timerState
 
     private val _isThinking = MutableStateFlow(false)
@@ -162,8 +163,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _streamingReply.value = ""
                 repo.applyBrainResult(result, threadId)
 
-                // Periodically refresh learned user habit summary in background
-                if (repo.patternProfile.value.messagesSinceLastSynthesis >= 12) {
+                // Periodically refresh learned user habit summary in background (much less often in Eco mode)
+                val synthThreshold = if (repo.settings.value.ecoTokenSaver) 35 else 12
+                if (repo.patternProfile.value.messagesSinceLastSynthesis >= synthThreshold) {
                     launch(Dispatchers.IO) {
                         val updatedSummary = AiRouter.synthesizeUserPatternSync(
                             settings = repo.settings.value,
@@ -482,15 +484,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             repo.addMessage(Sender.BOT, friendText, threadId = tid, linkedTaskIds = if (top.id > 0L) listOf(top.id) else emptyList())
-            NotificationHelper.showFriendChatNotification(
-                context = appContext,
-                botName = current.botName,
-                messageText = friendText,
-                notifId = NotificationHelper.NOTIF_ID_CHAT_PING,
-                channelId = NotificationHelper.CHANNEL_SPARKS,
-                suggestedTask = top.takeIf { it.id > 0L },
-                includeSwapAction = picks.size > 1
-            )
+                if (top.id > 0L) {
+                    NotificationHelper.showFriendChatNotification(
+                        context = appContext,
+                        botName = current.botName,
+                        messageText = friendText,
+                        notifId = NotificationHelper.NOTIF_ID_CHAT_PING,
+                        channelId = NotificationHelper.CHANNEL_SPARKS,
+                        suggestedTask = top,
+                        includeSwapAction = picks.size > 1
+                    )
+                } else {
+                    NotificationHelper.showFriendChatNotification(
+                        context = appContext,
+                        botName = current.botName,
+                        messageText = friendText,
+                        notifId = NotificationHelper.NOTIF_ID_CHAT_PING,
+                        channelId = NotificationHelper.CHANNEL_SPARKS,
+                        suggestedTask = null,
+                        includeSwapAction = picks.size > 1
+                    )
+                }
             _statusBanner.value = "Sent a friend-style text notification — pull down your shade!"
         }
     }

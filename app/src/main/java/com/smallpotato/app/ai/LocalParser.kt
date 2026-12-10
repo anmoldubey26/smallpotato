@@ -24,6 +24,82 @@ object LocalParser {
         RESURFACE
     }
 
+    fun tryFastLocalCommand(
+        input: String,
+        settings: AppSettings
+    ): BrainResult? {
+        val text = input.trim()
+        val lower = text.lowercase(Locale.getDefault())
+        val wordCount = text.split(Regex("\\s+")).size
+        if (wordCount > 10) return null
+
+        val switchPersonality = when {
+            lower == "goggins" || lower.contains("goggins mode") || lower.contains("switch to goggins") -> BotPersonality.GOGGINS_MODE
+            lower.contains("gentle mode") || lower.contains("soft mode") -> BotPersonality.CHILL_GENTLE
+            lower.contains("chaos mode") || lower.contains("chaos spud") -> BotPersonality.CHAOS_POTATO
+            lower.contains("short mode") || lower.contains("punchy mode") -> BotPersonality.SHORT_PUNCHY
+            lower.contains("buddy mode") -> BotPersonality.POTATO_PAL
+            else -> null
+        }
+        if (switchPersonality != null) {
+            val reply = if (switchPersonality == BotPersonality.GOGGINS_MODE) {
+                "🔥 Goggins mode ON. Stay hard! Quit negotiating with comfort—what are we knocking out right now?!"
+            } else {
+                "Switched to ${switchPersonality.displayName}!"
+            }
+            return BrainResult(
+                reply = friendTone(switchPersonality, reply, null),
+                setPersonality = switchPersonality,
+                savedByLocal = true
+            )
+        }
+
+        if (lower.startsWith("turn off aggressive") || lower.startsWith("aggressive reminder") || lower.startsWith("aggressive mode")) {
+            val nextAgg = when {
+                lower.contains("off") || lower.contains("disable") || lower.contains("stop") -> AggressiveReminderLevel.OFF
+                lower.contains("all") || lower.contains("everything") -> AggressiveReminderLevel.ALL_ACTIVE
+                else -> AggressiveReminderLevel.CRITICAL_ONLY
+            }
+            return BrainResult(
+                reply = friendTone(settings.personality, "Aggressive Reminders set to ${nextAgg.label}.", null),
+                setAggressiveLevel = nextAgg,
+                savedByLocal = true
+            )
+        }
+
+        if (lower == "low energy" || lower == "low energy mode" || lower == "normal energy" || lower == "normal energy mode") {
+            val nextEnergy = if (lower.contains("low")) EnergyMode.LOW_ENERGY else EnergyMode.NORMAL
+            return BrainResult(
+                reply = friendTone(settings.personality, "Switched to ${nextEnergy.label} ${nextEnergy.emoji}.", null),
+                setEnergyMode = nextEnergy,
+                savedByLocal = true
+            )
+        }
+
+        val remindAt = extractReminderMillis(lower)
+        if ((lower.contains("alarm") || lower.startsWith("ring ")) && remindAt != null) {
+            val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+            val label = cleanTitle(text, lower)
+            return BrainResult(
+                reply = friendTone(
+                    settings.personality,
+                    "⏰ Alarm locked in for ${fmt.format(Date(remindAt))} (\"$label\").",
+                    null
+                ),
+                alarmsToSet = listOf(
+                    ParsedAlarmAction(
+                        label = label,
+                        triggerAtMillis = remindAt,
+                        repeatDaily = lower.contains("daily") || lower.contains("every day")
+                    )
+                ),
+                savedByLocal = true
+            )
+        }
+
+        return null
+    }
+
     fun parseOffline(
         input: String,
         settings: AppSettings,

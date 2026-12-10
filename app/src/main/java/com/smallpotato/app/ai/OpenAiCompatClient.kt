@@ -30,6 +30,8 @@ object OpenAiCompatClient {
         model: String,
         messagesArray: JSONArray,
         stream: Boolean,
+        maxTokens: Int = 600,
+        onUsage: (Int, Int) -> Unit = { _, _ -> },
         onChunk: (String) -> Unit
     ): String {
         val url = URL("${baseUrl(provider)}/chat/completions")
@@ -37,6 +39,7 @@ object OpenAiCompatClient {
             put("model", model)
             put("messages", messagesArray)
             put("temperature", 0.78)
+            if (maxTokens > 0) put("max_tokens", maxTokens)
             put("stream", stream)
         }
 
@@ -62,7 +65,11 @@ object OpenAiCompatClient {
 
         if (!stream) {
             val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-            val content = JSONObject(body)
+            val root = JSONObject(body)
+            root.optJSONObject("usage")?.let { u ->
+                onUsage(u.optInt("prompt_tokens", 0), u.optInt("completion_tokens", 0))
+            }
+            val content = root
                 .optJSONArray("choices")
                 ?.optJSONObject(0)
                 ?.optJSONObject("message")
@@ -73,6 +80,8 @@ object OpenAiCompatClient {
         }
 
         val sb = StringBuilder()
+        var promptTok = 0
+        var outTok = 0
         BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
             while (true) {
                 val line = reader.readLine() ?: break
@@ -83,6 +92,10 @@ object OpenAiCompatClient {
                 if (data.isEmpty()) continue
                 try {
                     val obj = JSONObject(data)
+                    obj.optJSONObject("usage")?.let { u ->
+                        promptTok = u.optInt("prompt_tokens", promptTok)
+                        outTok = u.optInt("completion_tokens", outTok)
+                    }
                     val delta = obj.optJSONArray("choices")
                         ?.optJSONObject(0)
                         ?.optJSONObject("delta")
@@ -95,6 +108,7 @@ object OpenAiCompatClient {
                 }
             }
         }
+        onUsage(promptTok, outTok)
         return sb.toString()
     }
 
@@ -103,7 +117,9 @@ object OpenAiCompatClient {
         apiKey: String,
         model: String,
         prompt: String,
-        base64Jpeg: String
+        base64Jpeg: String,
+        maxTokens: Int = 800,
+        onUsage: (Int, Int) -> Unit = { _, _ -> }
     ): String {
         val url = URL("${baseUrl(provider)}/chat/completions")
         val contentArr = JSONArray().apply {
@@ -126,6 +142,7 @@ object OpenAiCompatClient {
             put("model", model)
             put("messages", messages)
             put("temperature", 0.3)
+            if (maxTokens > 0) put("max_tokens", maxTokens)
         }
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -146,7 +163,11 @@ object OpenAiCompatClient {
         if (code !in 200..299) {
             throw ProviderHttpException(code, extractError(body) ?: "${provider.displayName} Vision HTTP $code")
         }
-        return JSONObject(body)
+        val root = JSONObject(body)
+        root.optJSONObject("usage")?.let { u ->
+            onUsage(u.optInt("prompt_tokens", 0), u.optInt("completion_tokens", 0))
+        }
+        return root
             .optJSONArray("choices")
             ?.optJSONObject(0)
             ?.optJSONObject("message")
@@ -256,16 +277,16 @@ object OpenAiCompatClient {
         val probeOrder = linkedSetOf<String>().apply {
             addAll(staticFallbacks)
             addAll(fetched)
-        }.take(8)
+        }.take(4)
 
         var working: String? = null
         var lastErr: String? = null
         for (m in probeOrder) {
             try {
                 val probeMsgs = JSONArray().put(
-                    JSONObject().put("role", "user").put("content", "Reply with OK")
+                    JSONObject().put("role", "user").put("content", "OK")
                 )
-                streamChat(provider, apiKey, m, probeMsgs, stream = false) {}
+                streamChat(provider, apiKey, m, probeMsgs, stream = false, maxTokens = 16) {}
                 working = m
                 break
             } catch (e: Exception) {

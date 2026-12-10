@@ -231,10 +231,23 @@ data class UserPatternProfile(
     val messagesSinceLastSynthesis: Int = 0
 )
 
+data class TokenUsageStats(
+    val dayKey: String = "",
+    val requestsToday: Int = 0,
+    val promptTokensToday: Long = 0L,
+    val outputTokensToday: Long = 0L,
+    val cachedTokensToday: Long = 0L,
+    val savedCallsToday: Int = 0
+) {
+    val totalTokensToday: Long get() = promptTokensToday + outputTokensToday
+}
+
 data class AppSettings(
     val botName: String = "Small Potato",
     val primaryProvider: AiProvider = AiProvider.GEMINI,
     val autoSwitchProviders: Boolean = true,
+    val ecoTokenSaver: Boolean = true,
+    val aiBackgroundNudges: Boolean = false,
     val geminiApiKey: String = "",
     val geminiModel: String = "gemini-3.5-flash-lite",
     val groqApiKey: String = "",

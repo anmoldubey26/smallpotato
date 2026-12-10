@@ -13,6 +13,7 @@ import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
+import com.smallpotato.app.model.TokenUsageStats
 import com.smallpotato.app.model.UserPatternProfile
 import com.smallpotato.app.notifications.ReminderScheduler
 import com.smallpotato.app.notifications.TimerForegroundService
@@ -55,6 +56,9 @@ class AppRepository(private val appContext: Context) {
     private val _patternProfile = MutableStateFlow(prefs.loadPatternProfile())
     val patternProfile: StateFlow<UserPatternProfile> = _patternProfile.asStateFlow()
 
+    private val _tokenUsage = MutableStateFlow(prefs.loadTokenUsageStats())
+    val tokenUsage: StateFlow<TokenUsageStats> = _tokenUsage.asStateFlow()
+
     private val _timerState = MutableStateFlow(prefs.loadActiveTimer())
     val timerState: StateFlow<ActiveTimerState> = _timerState.asStateFlow()
 
@@ -76,6 +80,7 @@ class AppRepository(private val appContext: Context) {
         _hasOlderMessages.value = db.getMessageCount(tid) > loaded.size
         _settings.value = prefs.loadSettings()
         _patternProfile.value = prefs.loadPatternProfile()
+        _tokenUsage.value = prefs.loadTokenUsageStats()
         _timerState.value = prefs.loadActiveTimer()
         SmallPotatoWidgetProvider.refreshAllWidgets(appContext)
     }
@@ -297,7 +302,20 @@ class AppRepository(private val appContext: Context) {
         selectThread(tid)
     }
 
+    fun recordApiUsage(promptTokens: Int, outputTokens: Int, cachedTokens: Int) {
+        _tokenUsage.value = prefs.recordApiUsage(promptTokens, outputTokens, cachedTokens)
+    }
+
+    fun recordLocalTokenSave() {
+        _tokenUsage.value = prefs.recordSavedCall()
+    }
+
     fun applyBrainResult(result: BrainResult, threadId: Long = _currentThreadId.value) {
+        if (result.savedByLocal) {
+            recordLocalTokenSave()
+        } else if (!result.usedFallback) {
+            recordApiUsage(result.promptTokens, result.outputTokens, result.cachedTokens)
+        }
         result.setEnergyMode?.let { setEnergyMode(it) }
         result.setPersonality?.let { p -> updateSettings { it.copy(personality = p) } }
         result.setAggressiveLevel?.let { lvl -> updateSettings { it.copy(aggressiveLevel = lvl) } }

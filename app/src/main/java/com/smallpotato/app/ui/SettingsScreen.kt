@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +59,7 @@ import com.smallpotato.app.model.AiProvider
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.ResurfaceSource
+import com.smallpotato.app.model.TokenUsageStats
 import com.smallpotato.app.model.UserPatternProfile
 import com.smallpotato.app.ui.theme.PotatoMotion
 import com.smallpotato.app.ui.theme.rememberReducedMotion
@@ -68,6 +70,7 @@ import java.util.Locale
 fun SettingsScreen(
     settings: AppSettings,
     patternProfile: UserPatternProfile,
+    tokenUsage: TokenUsageStats,
     fetchedModelsByProvider: Map<AiProvider, List<String>>,
     providerTestMessages: Map<AiProvider, String>,
     testingProvider: AiProvider?,
@@ -131,6 +134,45 @@ fun SettingsScreen(
                 checked = settings.autoSwitchProviders,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoSwitchProviders = v) } }
             )
+
+            SettingsToggleRow(
+                title = "Eco Token Saver (for Gemini Free Tier)",
+                subtitle = "Disables hidden Gemini thinking tokens, trims old chat history/irrelevant tasks (~75% fewer tokens), and runs quick commands locally",
+                checked = settings.ecoTokenSaver,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(ecoTokenSaver = v) } }
+            )
+
+            AnimatedVisibility(visible = settings.ecoTokenSaver) {
+                SettingsToggleRow(
+                    title = "AI-written background reminders",
+                    subtitle = "OFF = scheduled & aggressive pings use 0-token local templates (saves Gemini RPM & daily limits)",
+                    checked = settings.aiBackgroundNudges,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(aiBackgroundNudges = v) } }
+                )
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Today's Usage: ${tokenUsage.requestsToday} API calls • ${tokenUsage.totalTokensToday} tokens" +
+                            if (tokenUsage.cachedTokensToday > 0L) " (${tokenUsage.cachedTokensToday} cached)" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "⚡ Saved ${tokenUsage.savedCallsToday} API calls locally today",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 

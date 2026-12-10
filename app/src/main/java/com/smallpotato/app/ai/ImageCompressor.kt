@@ -9,7 +9,12 @@ import java.io.ByteArrayOutputStream
 
 object ImageCompressor {
 
-    fun compressUriToBase64Jpeg(context: Context, uri: Uri, maxDim: Int = 1280): Result<String> {
+    fun compressUriToBase64Jpeg(
+        context: Context,
+        uri: Uri,
+        maxDim: Int = 1024,
+        jpegQuality: Int = 76
+    ): Result<String> {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
@@ -28,7 +33,7 @@ object ImageCompressor {
 
             val scaled = scaleDownIfNeeded(rawBmp, maxDim)
             val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 95), baos)
             if (scaled !== rawBmp) rawBmp.recycle()
             scaled.recycle()
 

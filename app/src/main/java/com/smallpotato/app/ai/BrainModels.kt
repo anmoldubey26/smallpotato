@@ -62,7 +62,11 @@ data class BrainResult(
     val suggestedThreadTitle: String? = null,
     val switchedProvider: AiProvider? = null,
     val switchedModel: String? = null,
-    val usedFallback: Boolean = false
+    val usedFallback: Boolean = false,
+    val promptTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val savedByLocal: Boolean = false
 )
 
 data class ProviderDiscoveryResult(

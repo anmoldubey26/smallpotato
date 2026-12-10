@@ -18,10 +18,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object AiRouter {
+
+    private val deadModels: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
 
     private val GROQ_FALLBACKS = listOf(
         "llama-3.3-70b-versatile",
@@ -52,6 +57,12 @@ object AiRouter {
         recentMessages: List<ChatMessage>,
         onPartialReply: (String) -> Unit
     ): BrainResult = withContext(Dispatchers.IO) {
+        if (settings.ecoTokenSaver) {
+            LocalParser.tryFastLocalCommand(userText, settings)?.let { localHit ->
+                return@withContext localHit
+            }
+        }
+
         val configuredAttempts = buildAttemptPlan(settings)
         if (settings.offlineFallbackOnly || configuredAttempts.isEmpty()) {
             val note = if (configuredAttempts.isEmpty()) {
@@ -61,41 +72,52 @@ object AiRouter {
         }
 
         val systemInstruction = buildSystemPrompt(
+            userText = userText,
             chatMode = chatMode,
             settings = settings,
             patternProfile = patternProfile,
             activeTasks = activeTasks,
-            memories = memories
+            memories = memories,
+            recentMessages = recentMessages
         )
+        val maxOut = maxOutputTokensForMode(chatMode, settings.ecoTokenSaver)
 
         var lastError: Exception? = null
         val liveBuffer = StringBuilder()
 
         for ((provider, model, apiKey) in configuredAttempts) {
             liveBuffer.setLength(0)
+            var pTok = 0
+            var oTok = 0
+            var cTok = 0
             try {
                 val rawOutput = when (provider) {
                     AiProvider.GEMINI -> {
-                        val contents = buildGeminiContents(recentMessages, userText)
+                        val contents = buildGeminiContents(recentMessages, userText, settings.ecoTokenSaver)
                         GeminiBrain.streamGemini(
                             apiKey = apiKey,
                             model = model,
                             systemInstruction = systemInstruction,
                             contents = contents,
-                            stream = settings.streamReplies
+                            stream = settings.streamReplies,
+                            maxOutputTokens = maxOut,
+                            disableThinking = settings.ecoTokenSaver,
+                            onUsage = { p, o, c -> pTok = p; oTok = o; cTok = c }
                         ) { chunk ->
                             liveBuffer.append(chunk)
                             onPartialReply(stripTrailingActionsForPreview(liveBuffer.toString()))
                         }
                     }
                     AiProvider.GROQ, AiProvider.OPENROUTER, AiProvider.MISTRAL -> {
-                        val msgs = buildOpenAiMessages(systemInstruction, recentMessages, userText)
+                        val msgs = buildOpenAiMessages(systemInstruction, recentMessages, userText, settings.ecoTokenSaver)
                         OpenAiCompatClient.streamChat(
                             provider = provider,
                             apiKey = apiKey,
                             model = model,
                             messagesArray = msgs,
-                            stream = settings.streamReplies
+                            stream = settings.streamReplies,
+                            maxTokens = maxOut,
+                            onUsage = { p, o -> pTok = p; oTok = o }
                         ) { chunk ->
                             liveBuffer.append(chunk)
                             onPartialReply(stripTrailingActionsForPreview(liveBuffer.toString()))
@@ -109,11 +131,14 @@ object AiRouter {
                 val changedModel = if (model != configuredModelFor(settings, provider)) model else null
                 return@withContext parsed.copy(
                     switchedProvider = changedProvider,
-                    switchedModel = changedModel
+                    switchedModel = changedModel,
+                    promptTokens = pTok,
+                    outputTokens = oTok,
+                    cachedTokens = cTok
                 )
             } catch (e: ProviderHttpException) {
                 lastError = e
-                // Continue failover on rate limit, missing model, or transient server error
+                recordFailureCooldown(provider, model, e)
                 if (e.code == 429 || e.code == 404 || e.code == 400 || e.code >= 500) {
                     continue
                 }
@@ -146,36 +171,12 @@ object AiRouter {
             )
         }
 
-        val nowStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss (EEEE)", Locale.getDefault()).format(Date())
+        val nowStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault()).format(Date())
         val prompt = """
-            ${settings.personality.promptStyle}
-            Your name is ${settings.botName}. Current local time: $nowStr.
-            The user uploaded a photo of their handwritten notebook / to-do list / notes.
-            User note with photo: "${captionHint.ifBlank { "Please read my handwritten list and help organize it." }}"
-            
-            TASK:
-            1. Read EVERY handwritten item on the page carefully (even messy handwriting).
-            2. Summarize clearly in natural friendly text what you read from their notebook!
-            3. Turn actionable items into `create_tasks` inside `<app_actions>{...}</app_actions>` at the end (splitting heavy study/work into DEEP_TASK, small 10-min items into MICRO_SPARK, and vague ideas into IDEA_VAULT).
-            4. If the handwriting mentions a time (e.g. "7pm"), include `remind_at_iso` ("yyyy-MM-ddTHH:mm:ss"). If "must" / urgent / circled / starred, set `is_critical: true`.
-            
-            <app_actions>
-            {
-              "create_tasks": [
-                {
-                  "title": "...",
-                  "details": "",
-                  "bucket": "DEEP_TASK" | "MICRO_SPARK" | "IDEA_VAULT",
-                  "category": "Study" | "Drawing" | "Music" | "Life" | "Health" | "General",
-                  "estimated_minutes": 10,
-                  "remind_at_iso": null,
-                  "repeat_daily": false,
-                  "is_critical": false
-                }
-              ],
-              "save_memories": []
-            }
-            </app_actions>
+            Read EVERY handwritten item in this image. User note: "${captionHint.ifBlank { "Organize my handwritten list." }}"
+            Time: $nowStr
+            Reply naturally summarizing what you read, then append `<app_actions>`:
+            <app_actions>{"create_tasks":[{"title":"...","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":null,"repeat_daily":false,"is_critical":false}],"save_memories":[]}</app_actions>
         """.trimIndent()
 
         // Try Gemini Vision -> Groq Qwen Vision -> OpenRouter Vision
@@ -200,13 +201,36 @@ object AiRouter {
 
         var lastErr: String? = null
         for ((prov, model, key) in visionAttempts) {
+            var pTok = 0
+            var oTok = 0
+            var cTok = 0
             try {
                 val raw = when (prov) {
-                    AiProvider.GEMINI -> GeminiBrain.callGeminiVision(key, model, prompt, base64Jpeg)
-                    else -> OpenAiCompatClient.callVision(prov, key, model, prompt, base64Jpeg)
+                    AiProvider.GEMINI -> GeminiBrain.callGeminiVision(
+                        apiKey = key,
+                        model = model,
+                        prompt = prompt,
+                        base64Jpeg = base64Jpeg,
+                        maxOutputTokens = 800,
+                        disableThinking = settings.ecoTokenSaver,
+                        onUsage = { p, o, c -> pTok = p; oTok = o; cTok = c }
+                    )
+                    else -> OpenAiCompatClient.callVision(
+                        provider = prov,
+                        apiKey = key,
+                        model = model,
+                        prompt = prompt,
+                        base64Jpeg = base64Jpeg,
+                        maxTokens = 800,
+                        onUsage = { p, o -> pTok = p; oTok = o }
+                    )
                 }
                 if (raw.isNotBlank()) {
-                    return@withContext parseResponseWithActions(raw, settings)
+                    return@withContext parseResponseWithActions(raw, settings).copy(
+                        promptTokens = pTok,
+                        outputTokens = oTok,
+                        cachedTokens = cTok
+                    )
                 }
             } catch (e: Exception) {
                 lastErr = e.message
@@ -236,7 +260,9 @@ object AiRouter {
             memory = memory,
             consequencesEnabled = settings.consequenceMotivationEnabled
         )
-        val attempts = buildAttemptPlan(settings).take(3)
+        // Zero-token background nudges when Eco Saver is ON and AI background nudges aren't opted in
+        if (settings.ecoTokenSaver && !settings.aiBackgroundNudges) return fallback
+        val attempts = buildAttemptPlan(settings).take(2)
         if (settings.offlineFallbackOnly || attempts.isEmpty()) return fallback
 
         val nowStr = SimpleDateFormat("EEEE, MMM d 'at' h:mm a", Locale.getDefault()).format(Date())
@@ -282,14 +308,32 @@ object AiRouter {
                         val c = JSONArray().put(
                             JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                         )
-                        GeminiBrain.streamGemini(key, model, "Be natural and concise.", c, stream = false) {}
+                        GeminiBrain.streamGemini(
+                            apiKey = key,
+                            model = model,
+                            systemInstruction = "Be brief.",
+                            contents = c,
+                            stream = false,
+                            maxOutputTokens = 160,
+                            disableThinking = true
+                        ) {}
                     }
                     else -> {
                         val m = JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
-                        OpenAiCompatClient.streamChat(prov, key, model, m, stream = false) {}
+                        OpenAiCompatClient.streamChat(
+                            provider = prov,
+                            apiKey = key,
+                            model = model,
+                            messagesArray = m,
+                            stream = false,
+                            maxTokens = 160
+                        ) {}
                     }
                 }.trim()
                 if (reply.isNotBlank()) return reply
+            } catch (e: ProviderHttpException) {
+                recordFailureCooldown(prov, model, e)
+                continue
             } catch (_: Exception) {
                 continue
             }
@@ -309,23 +353,22 @@ object AiRouter {
 
         val topHours = currentProfile.activeHourCounts.entries
             .sortedByDescending { it.value }
-            .take(4)
-            .joinToString(", ") { "${it.key}:00 (${it.value} msgs)" }
+            .take(3)
+            .joinToString(",") { "${it.key}h:${it.value}" }
 
-        val recentChat = recentMessages.takeLast(12).joinToString("\n") {
-            "${if (it.sender == Sender.USER) "User" else settings.botName}: ${it.text.take(120)}"
+        val recentChat = recentMessages.takeLast(6).joinToString("\n") {
+            "${if (it.sender == Sender.USER) "U" else "B"}:${it.text.take(90)}"
         }
-        val taskStats = "Completed=${currentProfile.totalCompleted}, Snoozed=${currentProfile.totalSnoozed}, Active=${tasks.count { it.status == com.smallpotato.app.model.TaskStatus.ACTIVE }}"
-        val memStr = memories.take(15).joinToString("; ") { it.content }
+        val taskStats = "Done=${currentProfile.totalCompleted},Snooze=${currentProfile.totalSnoozed}"
+        val memStr = memories.take(8).joinToString("; ") { it.content.take(70) }
 
         val prompt = """
-            Summarize what you've learned about this user's habits, energy rhythms, excuses, and what motivates them in 3–4 crisp sentences (max 90 words).
-            Previous summary: ${currentProfile.learnedSummary.ifBlank { "None yet" }}
-            Stats: $taskStats | Most active hours: ${topHours.ifBlank { "unknown" }}
-            Memories: $memStr
-            Recent chat:
+            Summarize user's habits, excuses & motivators in 2-3 short sentences (<75 words).
+            Prev: ${currentProfile.learnedSummary.ifBlank { "None" }}
+            Stats: $taskStats | Hours: ${topHours.ifBlank { "?" }}
+            Mem: $memStr
+            Chat:
             $recentChat
-            Return ONLY the updated concise summary text.
         """.trimIndent()
 
         for ((prov, model, key) in attempts) {
@@ -335,14 +378,32 @@ object AiRouter {
                         val c = JSONArray().put(
                             JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                         )
-                        GeminiBrain.streamGemini(key, model, "Summarize neutrally and insightfully.", c, stream = false) {}
+                        GeminiBrain.streamGemini(
+                            apiKey = key,
+                            model = model,
+                            systemInstruction = "Concise summary only.",
+                            contents = c,
+                            stream = false,
+                            maxOutputTokens = 140,
+                            disableThinking = true
+                        ) {}
                     }
                     else -> {
                         val m = JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
-                        OpenAiCompatClient.streamChat(prov, key, model, m, stream = false) {}
+                        OpenAiCompatClient.streamChat(
+                            provider = prov,
+                            apiKey = key,
+                            model = model,
+                            messagesArray = m,
+                            stream = false,
+                            maxTokens = 140
+                        ) {}
                     }
                 }.trim()
                 if (res.isNotBlank()) return res
+            } catch (e: ProviderHttpException) {
+                recordFailureCooldown(prov, model, e)
+                continue
             } catch (_: Exception) {
                 continue
             }
@@ -360,8 +421,21 @@ object AiRouter {
             }
         }
 
+    private fun recordFailureCooldown(provider: AiProvider, model: String, e: ProviderHttpException) {
+        val key = "${provider.name}:$model"
+        if (e.code == 404) {
+            deadModels.add(key)
+        } else if (e.code == 429) {
+            val msg = e.message.lowercase(Locale.US)
+            val isDailyOrZero = msg.contains("daily") || msg.contains("limit: 0") ||
+                msg.contains("quota") || msg.contains("exhausted")
+            val duration = if (isDailyOrZero) 10 * 60_000L else 75_000L
+            cooldownUntilMs[key] = System.currentTimeMillis() + duration
+        }
+    }
+
     private fun buildAttemptPlan(settings: AppSettings): List<Triple<AiProvider, String, String>> {
-        val list = mutableListOf<Triple<AiProvider, String, String>>()
+        val all = mutableListOf<Triple<AiProvider, String, String>>()
         val orderedProviders = if (settings.autoSwitchProviders) {
             listOf(settings.primaryProvider) + AiProvider.entries.filter { it != settings.primaryProvider }
         } else {
@@ -383,9 +457,15 @@ object AiRouter {
             } else {
                 listOf(chosenModel)
             }
-            models.forEach { m -> list.add(Triple(prov, m, key)) }
+            models.forEach { m -> all.add(Triple(prov, m, key)) }
         }
-        return list
+
+        val now = System.currentTimeMillis()
+        val ready = all.filter { (prov, model, _) ->
+            val k = "${prov.name}:$model"
+            !deadModels.contains(k) && (cooldownUntilMs[k] ?: 0L) <= now
+        }
+        return ready.ifEmpty { all.take(2) }
     }
 
     private fun keyFor(s: AppSettings, p: AiProvider): String = when (p) {
@@ -402,91 +482,152 @@ object AiRouter {
         AiProvider.MISTRAL -> s.mistralModel.trim().ifEmpty { p.defaultModel }
     }
 
+    private fun maxOutputTokensForMode(chatMode: ChatMode, ecoMode: Boolean): Int = when (chatMode) {
+        ChatMode.FREE_CHAT -> if (ecoMode) 950 else 1400
+        ChatMode.PLANNING -> if (ecoMode) 650 else 1000
+        else -> if (ecoMode) 450 else 800
+    }
+
     private fun buildSystemPrompt(
+        userText: String,
         chatMode: ChatMode,
         settings: AppSettings,
         patternProfile: UserPatternProfile,
         activeTasks: List<TaskItem>,
-        memories: List<MemoryItem>
+        memories: List<MemoryItem>,
+        recentMessages: List<ChatMessage>
     ): String {
-        val nowStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss (EEEE)", Locale.getDefault()).format(Date())
-        val memorySummary = if (memories.isEmpty()) "None saved yet." else {
-            val df = SimpleDateFormat("MMM d", Locale.getDefault())
-            memories.take(35).joinToString("\n") { "- [${it.tag} • ${df.format(Date(it.createdAtMillis))}] ${it.content}" }
+        val eco = settings.ecoTokenSaver
+        val lowerInput = userText.lowercase(Locale.getDefault())
+        val keywords = extractKeywords(
+            listOf(userText) + recentMessages.takeLast(2).map { it.text }
+        )
+
+        val wantsActionSchema = if (!eco) {
+            true
+        } else {
+            chatMode != ChatMode.FREE_CHAT && chatMode != ChatMode.MENTAL_CHECK ||
+                hasActionHint(lowerInput)
         }
-        val taskSummary = if (activeTasks.isEmpty()) "None right now." else {
-            val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-            activeTasks.take(30).joinToString("\n") { t ->
-                val rem = t.remindAtMillis?.let { dateFmt.format(Date(it)) } ?: "untimed"
+
+        val includeTasks = if (!eco) true else {
+            chatMode != ChatMode.FREE_CHAT && chatMode != ChatMode.MENTAL_CHECK || hasActionHint(lowerInput)
+        }
+
+        val memLimit = if (!eco) 20 else if (chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK) 4 else 8
+        val selectedMems = selectRelevantMemories(memories, keywords, memLimit)
+        val memorySummary = if (selectedMems.isEmpty()) "None" else {
+            selectedMems.joinToString("\n") { "- [${it.tag}] ${it.content.take(if (eco) 120 else 200)}" }
+        }
+
+        val taskLimit = if (!eco) 20 else if (chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK) 6 else 10
+        val selectedTasks = if (includeTasks) selectRelevantTasks(activeTasks, keywords, taskLimit) else emptyList()
+        val taskSummary = if (!includeTasks) {
+            "(omitted in this mode)"
+        } else if (selectedTasks.isEmpty()) {
+            "None"
+        } else {
+            val dateFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+            selectedTasks.joinToString("\n") { t ->
+                val rem = t.remindAtMillis?.let { dateFmt.format(Date(it)) } ?: "-"
                 val flags = buildString {
-                    if (t.repeatDaily) append(", DAILY")
-                    if (t.isCritical) append(", CRITICAL")
-                    if (t.snoozeCount > 0) append(", snoozed=${t.snoozeCount}x")
+                    if (t.repeatDaily) append(",D")
+                    if (t.isCritical) append(",!")
                 }
-                val det = if (t.details.isNotBlank()) " | steps: ${t.details.replace("\n", "; ").take(120)}" else ""
-                "- id=${t.id} | ${t.bucket.name} | [${t.category}] ${t.title} (${t.estimatedMinutes}m, remind=$rem$flags)$det"
+                val titleMatched = keywords.any { kw -> t.title.contains(kw, ignoreCase = true) }
+                val det = if ((!eco || titleMatched) && t.details.isNotBlank()) {
+                    " | ${t.details.replace("\n", "; ").take(90)}"
+                } else ""
+                "- ${t.id}|${t.bucket.name}|${t.title}(${t.estimatedMinutes}m,$rem$flags)$det"
             }
         }
-        val topHours = patternProfile.activeHourCounts.entries
-            .sortedByDescending { it.value }
-            .take(3)
-            .joinToString(", ") { "${it.key}:00" }
+
         val customBlock = if (settings.customInstructions.isNotBlank()) {
-            "\nUSER CUSTOM INSTRUCTIONS:\n${settings.customInstructions.trim()}\n"
+            "\nCustom rules: ${settings.customInstructions.trim().take(280)}"
+        } else ""
+        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault()).format(Date())
+        val consequenceLine = if (settings.consequenceMotivationEnabled) {
+            "If stalling, point out 1 realistic consequence + a 2m start."
         } else ""
 
-        return """
+        // Keep static prefix first to maximize implicit prompt cache hits
+        val prefix = """
             ${settings.personality.promptStyle}
-            Your name is ${settings.botName}.
-            ACTIVE CHAT MODE: ${chatMode.displayName} — ${chatMode.instruction}$customBlock
+            Name: ${settings.botName}. Mode: ${chatMode.displayName} (${chatMode.instruction})$customBlock
+            Rules:
+            - Chat naturally like ChatGPT/a friend. Voice-typers mix words ("night routine" vs "night tasks")—merge with `update_tasks` using existing `id`, never duplicate.
+            - Use `alarms_to_set` for loud ringing alarms ("ring alarm in Xm"/"at 11pm"). $consequenceLine
+        """.trimIndent()
 
-            CORE PRINCIPLES (CHATGPT / GEMINI-STYLE FREEDOM + FULL APP CONTROL):
-            1. Talk completely freely and naturally—like ChatGPT or Gemini in a real conversation! Answer deep questions, discuss life, mental health, study help, random topics, and give thoughtful advice with zero robotic app handcuffs.
-            2. VOICE-TYPING & CONTEXT CONTINUITY:
-               - The user mostly voice-types and may fumble words or refer to the same item slightly differently across messages (e.g., "night routine" vs "night tasks"). Understand intent from RECENT CHAT and ACTIVE REMINDERS!
-               - NEVER make duplicates! Use `update_tasks` with the existing `id` to add steps/time or clean up titles.
-            3. CONSEQUENCE MOTIVATION:
-               - ${if (settings.consequenceMotivationEnabled) "When they procrastinate or skip planning/tasks (especially important routines like planning tomorrow before bed), vividly point out the real downstream consequences (e.g., waking up brain-fogged, wasting tomorrow morning) AND offer a tiny 2-minute starting step." else "Keep encouragement supportive and pressure-free."}
-            4. APP CONTROL TOOLS:
-               - Only when you want to perform an app action (save memory, create/update/complete/drop task, ring a loud alarm, start a timer, switch personality/energy/aggressive mode, or title this thread), append ONE `<app_actions>{...}</app_actions>` JSON block at the very end of your reply.
-               - For normal conversation or brainstorming, just write your natural reply with NO `<app_actions>` tag needed!
-               - When user says "ring an alarm in X minutes" or "set an alarm for 11 PM", put it in `alarms_to_set` (separate from gentle text reminders!).
-               - In `FREE_CHAT` mode, do NOT create tasks unless explicitly asked.
+        val actionRef = if (wantsActionSchema) {
+            """
 
-            CONTEXT:
-            - Current local date/time: $nowStr
-            - Energy Mode: ${settings.energyMode.name}
-            - Aggressive Reminders: ${settings.aggressiveLevel.name} (every ${settings.aggressiveIntervalMinutes}m)
-            - Pattern profile: ${patternProfile.learnedSummary.ifBlank { "Learning user habits..." }} (Completed=${patternProfile.totalCompleted}, Snoozed=${patternProfile.totalSnoozed}, Peak hours=${topHours.ifBlank { "unknown" }})
+            If running app actions, end with `<app_actions>{...}</app_actions>` (omit unused keys; skip tag on plain chat):
+            {"set_energy_mode":"LOW_ENERGY|NORMAL","set_personality":"POTATO_PAL|GOGGINS_MODE|PLAYFUL_COACH|CHILL_GENTLE|SHORT_PUNCHY|CHAOS_POTATO","set_aggressive_level":"OFF|CRITICAL_ONLY|ALL_ACTIVE","suggested_thread_title":"2-4 words","save_memories":[{"content":"","tag":"Observation|Feeling|Idea|Preference|Life"}],"create_tasks":[{"title":"","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":"yyyy-MM-ddTHH:mm:ss","repeat_daily":false,"is_critical":false}],"update_tasks":[{"id":1,"title":null,"details":"","remind_at_iso":null,"repeat_daily":null,"is_critical":null}],"complete_task_ids":[],"drop_task_ids":[],"alarms_to_set":[{"label":"","in_minutes":10,"at_iso":null,"repeat_daily":false}],"start_timer":{"task_id":null,"title":"","minutes":10}}
+            """.trimIndent()
+        } else ""
 
-            LONG-TERM MEMORIES:
+        val profileNote = patternProfile.learnedSummary.takeIf { it.isNotBlank() }?.let { "\nHabits: ${it.take(180)}" } ?: ""
+
+        return """
+            $prefix
+            Now: $nowStr | Energy:${settings.energyMode.name} | Aggr:${settings.aggressiveLevel.name}$profileNote
+            Memories:
             $memorySummary
-
-            ACTIVE REMINDERS / SPARKS:
-            $taskSummary
-
-            OPTIONAL `<app_actions>` SCHEMA (include ONLY fields needed, at the VERY END if acting):
-            <app_actions>
-            {
-              "set_energy_mode": "LOW_ENERGY" | "NORMAL" | null,
-              "set_personality": "POTATO_PAL" | "GOGGINS_MODE" | "PLAYFUL_COACH" | "CHILL_GENTLE" | "SHORT_PUNCHY" | "CHAOS_POTATO" | null,
-              "set_aggressive_level": "OFF" | "CRITICAL_ONLY" | "ALL_ACTIVE" | null,
-              "suggested_thread_title": "2-4 word chat title or null",
-              "updated_learned_profile": null,
-              "save_memories": [{"content": "...", "tag": "Observation|Feeling|Idea|Preference|Life"}],
-              "create_tasks": [{"title": "...", "details": "...", "bucket": "DEEP_TASK|MICRO_SPARK|IDEA_VAULT", "category": "Study|Drawing|Music|Life|Health|General", "estimated_minutes": 10, "remind_at_iso": "yyyy-MM-ddTHH:mm:ss", "repeat_daily": false, "is_critical": false}],
-              "update_tasks": [{"id": 1, "title": null, "details": "...", "remind_at_iso": null, "repeat_daily": null, "is_critical": null}],
-              "complete_task_ids": [],
-              "drop_task_ids": [],
-              "alarms_to_set": [{"label": "Wake / Task Alarm", "in_minutes": 10, "at_iso": null, "repeat_daily": false}],
-              "start_timer": {"task_id": null, "title": "...", "minutes": 10}
-            }
-            </app_actions>
+            Tasks:
+            $taskSummary$actionRef
         """.trimIndent()
     }
 
-    private fun buildGeminiContents(recentMessages: List<ChatMessage>, latestUserText: String): JSONArray {
-        val merged = buildHistoryPairs(recentMessages, latestUserText)
+    private fun hasActionHint(lower: String): Boolean {
+        val cues = listOf(
+            "remind", "alarm", "ring ", "timer", "task", "todo", "to-do", "routine",
+            "remember", "schedule", "goggins", "mode", "aggressive", "critical",
+            "done", "finish", "drop", "note", "habit"
+        )
+        return cues.any { lower.contains(it) }
+    }
+
+    private fun extractKeywords(texts: List<String>): Set<String> {
+        val stop = setOf(
+            "the", "and", "for", "with", "that", "this", "have", "from", "just", "what",
+            "when", "want", "make", "need", "about", "like", "your", "you", "can", "how"
+        )
+        val out = LinkedHashSet<String>()
+        for (t in texts) {
+            t.lowercase(Locale.US).split(Regex("[^a-z0-9]+"))
+                .filter { it.length >= 3 && !stop.contains(it) }
+                .forEach { out.add(it) }
+        }
+        return out
+    }
+
+    private fun selectRelevantMemories(memories: List<MemoryItem>, keywords: Set<String>, limit: Int): List<MemoryItem> {
+        if (memories.size <= limit) return memories
+        return memories.sortedByDescending { m ->
+            var score = m.createdAtMillis / 1_000_000_000.0
+            if (keywords.any { m.content.contains(it, ignoreCase = true) || m.tag.contains(it, ignoreCase = true) }) {
+                score += 1000.0
+            }
+            score
+        }.take(limit)
+    }
+
+    private fun selectRelevantTasks(tasks: List<TaskItem>, keywords: Set<String>, limit: Int): List<TaskItem> {
+        if (tasks.size <= limit) return tasks
+        val soonCutoff = System.currentTimeMillis() + 48 * 3600_000L
+        return tasks.sortedByDescending { t ->
+            var score = 0
+            if (keywords.any { t.title.contains(it, ignoreCase = true) || t.details.contains(it, ignoreCase = true) }) score += 50
+            if (t.isCritical) score += 20
+            if (t.remindAtMillis != null && t.remindAtMillis <= soonCutoff) score += 15
+            if (t.repeatDaily) score += 10
+            score
+        }.take(limit)
+    }
+
+    private fun buildGeminiContents(recentMessages: List<ChatMessage>, latestUserText: String, ecoMode: Boolean): JSONArray {
+        val merged = buildHistoryPairs(recentMessages, latestUserText, ecoMode)
         return JSONArray().apply {
             merged.forEach { (role, text) ->
                 val geminiRole = if (role == "assistant") "model" else "user"
@@ -503,27 +644,48 @@ object AiRouter {
     private fun buildOpenAiMessages(
         systemInstruction: String,
         recentMessages: List<ChatMessage>,
-        latestUserText: String
+        latestUserText: String,
+        ecoMode: Boolean
     ): JSONArray {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", systemInstruction))
-        val merged = buildHistoryPairs(recentMessages, latestUserText)
+        val merged = buildHistoryPairs(recentMessages, latestUserText, ecoMode)
         merged.forEach { (role, text) ->
             arr.put(JSONObject().put("role", role).put("content", text))
         }
         return arr
     }
 
-    private fun buildHistoryPairs(recentMessages: List<ChatMessage>, latestUserText: String): List<Pair<String, String>> {
-        val merged = mutableListOf<Pair<String, String>>()
-        val history = recentMessages.dropLastWhile {
+    private fun buildHistoryPairs(recentMessages: List<ChatMessage>, latestUserText: String, ecoMode: Boolean): List<Pair<String, String>> {
+        val maxTurns = if (ecoMode) 8 else 14
+        val totalCharBudget = if (ecoMode) 2600 else 6500
+        val candidateHistory = recentMessages.dropLastWhile {
             it.sender == Sender.USER && it.text.trim() == latestUserText.trim()
-        }.takeLast(20)
+        }.takeLast(maxTurns)
 
-        for (msg in history) {
+        // Keep newest turns within character budget so long chats don't explode TPM
+        val kept = ArrayList<Pair<String, String>>()
+        var usedChars = latestUserText.trim().length
+        for (i in candidateHistory.indices.reversed()) {
+            val msg = candidateHistory[i]
             val role = if (msg.sender == Sender.USER) "user" else "assistant"
-            val clean = msg.text.trim()
-            if (clean.isEmpty()) continue
+            val rawClean = msg.text.trim()
+            if (rawClean.isEmpty()) continue
+            val isVeryRecent = i >= candidateHistory.size - 2
+            val maxTurnChars = when {
+                !ecoMode -> 900
+                isVeryRecent -> 550
+                role == "assistant" -> 220
+                else -> 280
+            }
+            val clipped = if (rawClean.length > maxTurnChars) rawClean.take(maxTurnChars) + "…" else rawClean
+            if (kept.isNotEmpty() && usedChars + clipped.length > totalCharBudget) break
+            usedChars += clipped.length
+            kept.add(0, role to clipped)
+        }
+
+        val merged = mutableListOf<Pair<String, String>>()
+        for ((role, clean) in kept) {
             if (merged.isNotEmpty() && merged.last().first == role) {
                 val prev = merged.removeAt(merged.lastIndex)
                 merged.add(role to "${prev.second}\n$clean")

@@ -31,6 +31,51 @@ object GeminiBrain {
         systemInstruction: String,
         contents: JSONArray,
         stream: Boolean,
+        maxOutputTokens: Int = 600,
+        disableThinking: Boolean = true,
+        onUsage: (Int, Int, Int) -> Unit = { _, _, _ -> },
+        onChunk: (String) -> Unit
+    ): String {
+        return try {
+            executeStreamGemini(
+                apiKey = apiKey,
+                model = model,
+                systemInstruction = systemInstruction,
+                contents = contents,
+                stream = stream,
+                maxOutputTokens = maxOutputTokens,
+                includeThinkingConfig = disableThinking,
+                onUsage = onUsage,
+                onChunk = onChunk
+            )
+        } catch (e: ProviderHttpException) {
+            if (e.code == 400 && disableThinking && e.message.contains("thinking", ignoreCase = true)) {
+                executeStreamGemini(
+                    apiKey = apiKey,
+                    model = model,
+                    systemInstruction = systemInstruction,
+                    contents = contents,
+                    stream = stream,
+                    maxOutputTokens = maxOutputTokens,
+                    includeThinkingConfig = false,
+                    onUsage = onUsage,
+                    onChunk = onChunk
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun executeStreamGemini(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        contents: JSONArray,
+        stream: Boolean,
+        maxOutputTokens: Int,
+        includeThinkingConfig: Boolean,
+        onUsage: (Int, Int, Int) -> Unit,
         onChunk: (String) -> Unit
     ): String {
         val isGemma = model.contains("gemma", ignoreCase = true)
@@ -54,6 +99,14 @@ object GeminiBrain {
             contents
         }
 
+        val genConfig = JSONObject().apply {
+            put("temperature", 0.78)
+            if (maxOutputTokens > 0) put("maxOutputTokens", maxOutputTokens)
+            if (includeThinkingConfig && !isGemma) {
+                buildMinimalThinkingConfig(model)?.let { put("thinkingConfig", it) }
+            }
+        }
+
         val payload = JSONObject().apply {
             if (!isGemma) {
                 put("systemInstruction", JSONObject().apply {
@@ -61,9 +114,7 @@ object GeminiBrain {
                 })
             }
             put("contents", finalContents)
-            put("generationConfig", JSONObject().apply {
-                put("temperature", 0.8)
-            })
+            put("generationConfig", genConfig)
         }
 
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -82,10 +133,20 @@ object GeminiBrain {
             throw ProviderHttpException(code, extractErrorMessage(errBody) ?: "Gemini HTTP $code")
         }
 
+        var promptTokens = 0
+        var outputTokens = 0
+        var cachedTokens = 0
+
         if (!stream) {
             val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-            val text = JSONObject(body)
-                .optJSONArray("candidates")
+            val root = JSONObject(body)
+            root.optJSONObject("usageMetadata")?.let { u ->
+                promptTokens = u.optInt("promptTokenCount", promptTokens)
+                outputTokens = u.optInt("candidatesTokenCount", 0) + u.optInt("thoughtsTokenCount", 0)
+                cachedTokens = u.optInt("cachedContentTokenCount", cachedTokens)
+            }
+            onUsage(promptTokens, outputTokens, cachedTokens)
+            val text = root.optJSONArray("candidates")
                 ?.optJSONObject(0)
                 ?.optJSONObject("content")
                 ?.optJSONArray("parts")
@@ -106,20 +167,31 @@ object GeminiBrain {
                 if (data.isEmpty() || data == "[DONE]") continue
                 try {
                     val obj = JSONObject(data)
-                    val chunk = obj.optJSONArray("candidates")
+                    obj.optJSONObject("usageMetadata")?.let { u ->
+                        promptTokens = u.optInt("promptTokenCount", promptTokens)
+                        outputTokens = u.optInt("candidatesTokenCount", 0) + u.optInt("thoughtsTokenCount", 0)
+                        cachedTokens = u.optInt("cachedContentTokenCount", cachedTokens)
+                    }
+                    val partsArr = obj.optJSONArray("candidates")
                         ?.optJSONObject(0)
                         ?.optJSONObject("content")
                         ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                    if (!chunk.isNullOrEmpty()) {
-                        sb.append(chunk)
-                        onChunk(chunk)
+                    if (partsArr != null) {
+                        for (i in 0 until partsArr.length()) {
+                            val p = partsArr.optJSONObject(i) ?: continue
+                            if (p.optBoolean("thought", false)) continue
+                            val chunk = p.optString("text")
+                            if (chunk.isNotEmpty()) {
+                                sb.append(chunk)
+                                onChunk(chunk)
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                 }
             }
         }
+        onUsage(promptTokens, outputTokens, cachedTokens)
         return sb.toString()
     }
 
@@ -127,7 +199,10 @@ object GeminiBrain {
         apiKey: String,
         model: String,
         prompt: String,
-        base64Jpeg: String
+        base64Jpeg: String,
+        maxOutputTokens: Int = 800,
+        disableThinking: Boolean = true,
+        onUsage: (Int, Int, Int) -> Unit = { _, _, _ -> }
     ): String {
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
         val parts = JSONArray().apply {
@@ -142,9 +217,16 @@ object GeminiBrain {
                 )
             )
         }
+        val genConfig = JSONObject().apply {
+            put("temperature", 0.3)
+            if (maxOutputTokens > 0) put("maxOutputTokens", maxOutputTokens)
+            if (disableThinking && !model.contains("gemma", ignoreCase = true)) {
+                buildMinimalThinkingConfig(model)?.let { put("thinkingConfig", it) }
+            }
+        }
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            put("generationConfig", JSONObject().apply { put("temperature", 0.3) })
+            put("generationConfig", genConfig)
         }
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -159,16 +241,42 @@ object GeminiBrain {
         val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
         val body = BufferedReader(InputStreamReader(stream)).use { it.readText() }
         if (code !in 200..299) {
-            throw ProviderHttpException(code, extractErrorMessage(body) ?: "Gemini Vision HTTP $code")
+            val err = extractErrorMessage(body) ?: "Gemini Vision HTTP $code"
+            if (code == 400 && disableThinking && err.contains("thinking", ignoreCase = true)) {
+                return callGeminiVision(apiKey, model, prompt, base64Jpeg, maxOutputTokens, false, onUsage)
+            }
+            throw ProviderHttpException(code, err)
         }
-        return JSONObject(body)
-            .optJSONArray("candidates")
+        val root = JSONObject(body)
+        root.optJSONObject("usageMetadata")?.let { u ->
+            onUsage(
+                u.optInt("promptTokenCount", 0),
+                u.optInt("candidatesTokenCount", 0) + u.optInt("thoughtsTokenCount", 0),
+                u.optInt("cachedContentTokenCount", 0)
+            )
+        }
+        return root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
             ?.optJSONObject(0)
             ?.optString("text")
             ?: ""
+    }
+
+    private fun buildMinimalThinkingConfig(model: String): JSONObject? {
+        val low = model.lowercase(Locale.US)
+        return when {
+            low.contains("gemini-3") || low.contains("gemini-4") -> JSONObject().apply {
+                put("thinkingLevel", "minimal")
+                put("includeThoughts", false)
+            }
+            low.contains("gemini-2.5") -> JSONObject().apply {
+                put("thinkingBudget", 0)
+                put("includeThoughts", false)
+            }
+            else -> null
+        }
     }
 
     suspend fun testKeyAndFindWorkingModels(apiKey: String): Result<ProviderDiscoveryResult> = withContext(Dispatchers.IO) {
@@ -183,16 +291,24 @@ object GeminiBrain {
         val probeOrder = linkedSetOf<String>().apply {
             addAll(STATIC_FALLBACK_MODELS)
             addAll(models)
-        }.take(10)
+        }.take(4)
 
         var workingModel: String? = null
         var lastErrMsg: String? = null
         for (m in probeOrder) {
             try {
                 val probeContents = JSONArray().put(
-                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "Reply with OK")))
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "OK")))
                 )
-                streamGemini(apiKey.trim(), m, "Be brief.", probeContents, stream = false) {}
+                streamGemini(
+                    apiKey = apiKey.trim(),
+                    model = m,
+                    systemInstruction = "",
+                    contents = probeContents,
+                    stream = false,
+                    maxOutputTokens = 16,
+                    disableThinking = true
+                ) {}
                 workingModel = m
                 break
             } catch (e: Exception) {

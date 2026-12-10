@@ -9,8 +9,12 @@ import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.EnergyMode
 import com.smallpotato.app.model.ResurfaceSource
+import com.smallpotato.app.model.TokenUsageStats
 import com.smallpotato.app.model.UserPatternProfile
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class PrefsStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -36,6 +40,8 @@ class PrefsStore(context: Context) {
             botName = prefs.getString(KEY_BOT_NAME, "Small Potato") ?: "Small Potato",
             primaryProvider = AiProvider.fromString(prefs.getString(KEY_PRIMARY_PROVIDER, null)),
             autoSwitchProviders = prefs.getBoolean(KEY_AUTO_SWITCH, true),
+            ecoTokenSaver = prefs.getBoolean(KEY_ECO_TOKEN_SAVER, true),
+            aiBackgroundNudges = prefs.getBoolean(KEY_AI_BG_NUDGES, false),
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
             geminiModel = prefs.getString(KEY_MODEL, "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite",
             groqApiKey = prefs.getString(KEY_GROQ_KEY, "") ?: "",
@@ -77,6 +83,8 @@ class PrefsStore(context: Context) {
             .putString(KEY_BOT_NAME, settings.botName.trim().ifEmpty { "Small Potato" })
             .putString(KEY_PRIMARY_PROVIDER, settings.primaryProvider.name)
             .putBoolean(KEY_AUTO_SWITCH, settings.autoSwitchProviders)
+            .putBoolean(KEY_ECO_TOKEN_SAVER, settings.ecoTokenSaver)
+            .putBoolean(KEY_AI_BG_NUDGES, settings.aiBackgroundNudges)
             .putString(KEY_API_KEY, settings.geminiApiKey.trim())
             .putString(KEY_MODEL, settings.geminiModel.trim().ifEmpty { "gemini-3.5-flash-lite" })
             .putString(KEY_GROQ_KEY, settings.groqApiKey.trim())
@@ -144,6 +152,54 @@ class PrefsStore(context: Context) {
             .apply()
     }
 
+    fun loadTokenUsageStats(): TokenUsageStats {
+        val today = todayDayKey()
+        val storedDay = prefs.getString(KEY_USAGE_DAY, "") ?: ""
+        if (storedDay != today) {
+            return TokenUsageStats(dayKey = today)
+        }
+        return TokenUsageStats(
+            dayKey = today,
+            requestsToday = prefs.getInt(KEY_USAGE_REQUESTS, 0),
+            promptTokensToday = prefs.getLong(KEY_USAGE_PROMPT_TOKENS, 0L),
+            outputTokensToday = prefs.getLong(KEY_USAGE_OUTPUT_TOKENS, 0L),
+            cachedTokensToday = prefs.getLong(KEY_USAGE_CACHED_TOKENS, 0L),
+            savedCallsToday = prefs.getInt(KEY_USAGE_SAVED_CALLS, 0)
+        )
+    }
+
+    fun recordApiUsage(promptTokens: Int, outputTokens: Int, cachedTokens: Int): TokenUsageStats {
+        val cur = loadTokenUsageStats()
+        val next = cur.copy(
+            requestsToday = cur.requestsToday + 1,
+            promptTokensToday = cur.promptTokensToday + promptTokens.coerceAtLeast(0),
+            outputTokensToday = cur.outputTokensToday + outputTokens.coerceAtLeast(0),
+            cachedTokensToday = cur.cachedTokensToday + cachedTokens.coerceAtLeast(0)
+        )
+        saveTokenUsageStats(next)
+        return next
+    }
+
+    fun recordSavedCall(): TokenUsageStats {
+        val cur = loadTokenUsageStats()
+        val next = cur.copy(savedCallsToday = cur.savedCallsToday + 1)
+        saveTokenUsageStats(next)
+        return next
+    }
+
+    private fun saveTokenUsageStats(stats: TokenUsageStats) {
+        prefs.edit()
+            .putString(KEY_USAGE_DAY, stats.dayKey)
+            .putInt(KEY_USAGE_REQUESTS, stats.requestsToday)
+            .putLong(KEY_USAGE_PROMPT_TOKENS, stats.promptTokensToday)
+            .putLong(KEY_USAGE_OUTPUT_TOKENS, stats.outputTokensToday)
+            .putLong(KEY_USAGE_CACHED_TOKENS, stats.cachedTokensToday)
+            .putInt(KEY_USAGE_SAVED_CALLS, stats.savedCallsToday)
+            .apply()
+    }
+
+    private fun todayDayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
     fun getCurrentThreadId(): Long = prefs.getLong(KEY_ACTIVE_THREAD_ID, 1L)
 
     fun setCurrentThreadId(id: Long) {
@@ -195,6 +251,8 @@ class PrefsStore(context: Context) {
         private const val KEY_BOT_NAME = "bot_name"
         private const val KEY_PRIMARY_PROVIDER = "primary_provider"
         private const val KEY_AUTO_SWITCH = "auto_switch_providers"
+        private const val KEY_ECO_TOKEN_SAVER = "eco_token_saver"
+        private const val KEY_AI_BG_NUDGES = "ai_background_nudges"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
         private const val KEY_GROQ_KEY = "groq_api_key"
@@ -242,5 +300,12 @@ class PrefsStore(context: Context) {
         private const val KEY_TIMER_END = "timer_end"
         private const val KEY_TIMER_TOTAL = "timer_total"
         private const val KEY_WIDGET_SPARK_ID = "widget_spark_id"
+
+        private const val KEY_USAGE_DAY = "usage_day"
+        private const val KEY_USAGE_REQUESTS = "usage_requests"
+        private const val KEY_USAGE_PROMPT_TOKENS = "usage_prompt_tokens"
+        private const val KEY_USAGE_OUTPUT_TOKENS = "usage_output_tokens"
+        private const val KEY_USAGE_CACHED_TOKENS = "usage_cached_tokens"
+        private const val KEY_USAGE_SAVED_CALLS = "usage_saved_calls"
     }
 }

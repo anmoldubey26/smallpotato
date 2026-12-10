@@ -42,6 +42,8 @@ object BackupManager {
                 put("botName", settings.botName)
                 put("primaryProvider", settings.primaryProvider.name)
                 put("autoSwitchProviders", settings.autoSwitchProviders)
+                put("ecoTokenSaver", settings.ecoTokenSaver)
+                put("aiBackgroundNudges", settings.aiBackgroundNudges)
                 put("geminiApiKey", settings.geminiApiKey)
                 put("geminiModel", settings.geminiModel)
                 put("groqApiKey", settings.groqApiKey)
@@ -290,6 +292,8 @@ object BackupManager {
                         botName = s.optString("botName", current.botName),
                         primaryProvider = AiProvider.fromString(s.optString("primaryProvider", current.primaryProvider.name)),
                         autoSwitchProviders = s.optBoolean("autoSwitchProviders", current.autoSwitchProviders),
+                        ecoTokenSaver = s.optBoolean("ecoTokenSaver", current.ecoTokenSaver),
+                        aiBackgroundNudges = s.optBoolean("aiBackgroundNudges", current.aiBackgroundNudges),
                         geminiApiKey = s.optString("geminiApiKey", "").ifBlank { current.geminiApiKey },
                         geminiModel = s.optString("geminiModel", current.geminiModel),
                         groqApiKey = s.optString("groqApiKey", "").ifBlank { current.groqApiKey },

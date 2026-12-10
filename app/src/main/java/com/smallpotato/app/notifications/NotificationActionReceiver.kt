@@ -101,8 +101,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 task = top,
                                 otherSparks = picks.drop(1),
                                 memory = null,
-                                recentMessages = repo.db.getRecentMessages(tid, 10)
+                                recentMessages = emptyList()
                             )
+                            if (settings.ecoTokenSaver && !settings.aiBackgroundNudges) {
+                                repo.recordLocalTokenSave()
+                            }
                             repo.addMessage(Sender.BOT, friendText, threadId = tid, linkedTaskIds = listOf(top.id))
                             NotificationHelper.showFriendChatNotification(
                                 context = context,

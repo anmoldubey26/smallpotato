@@ -72,6 +72,7 @@ fun SmallPotatoRoot(
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val patternProfile by viewModel.patternProfile.collectAsState()
+    val tokenUsage by viewModel.tokenUsage.collectAsState()
     val timerState by viewModel.timerState.collectAsState()
     val remainingMillis by viewModel.remainingMillis.collectAsState()
     val isThinking by viewModel.isThinking.collectAsState()
@@ -244,6 +245,7 @@ fun SmallPotatoRoot(
                     AppTab.SETTINGS -> SettingsScreen(
                         settings = settings,
                         patternProfile = patternProfile,
+                        tokenUsage = tokenUsage,
                         fetchedModelsByProvider = fetchedModelsByProvider,
                         providerTestMessages = providerTestMessages,
                         testingProvider = testingProvider,
