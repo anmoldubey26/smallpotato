@@ -6,7 +6,10 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.smallpotato.app.model.ChatMessage
+import com.smallpotato.app.model.ChatMode
+import com.smallpotato.app.model.ChatThread
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskBucket
@@ -28,6 +31,8 @@ class SmallPotatoDb(context: Context) :
                 estimated_minutes INTEGER NOT NULL DEFAULT 10,
                 remind_at_millis INTEGER,
                 repeat_daily INTEGER NOT NULL DEFAULT 0,
+                is_critical INTEGER NOT NULL DEFAULT 0,
+                snooze_count INTEGER NOT NULL DEFAULT 0,
                 deep_warmup_sent INTEGER NOT NULL DEFAULT 0,
                 deep_halfway_sent INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'ACTIVE',
@@ -39,13 +44,26 @@ class SmallPotatoDb(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE chat_threads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'COMPANION',
+                created_at_millis INTEGER NOT NULL,
+                updated_at_millis INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id INTEGER NOT NULL DEFAULT 1,
                 sender TEXT NOT NULL,
                 text TEXT NOT NULL,
                 created_at_millis INTEGER NOT NULL,
                 linked_task_ids TEXT NOT NULL DEFAULT '',
-                saved_memories TEXT NOT NULL DEFAULT ''
+                saved_memories TEXT NOT NULL DEFAULT '',
+                image_note TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -60,7 +78,18 @@ class SmallPotatoDb(context: Context) :
             )
             """.trimIndent()
         )
-        seedWelcome(db)
+        db.execSQL(
+            """
+            CREATE TABLE loud_alarms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT NOT NULL,
+                trigger_at_millis INTEGER NOT NULL,
+                repeat_daily INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """.trimIndent()
+        )
+        seedDefaultThreadAndWelcome(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -76,45 +105,186 @@ class SmallPotatoDb(context: Context) :
                 )
                 """.trimIndent()
             )
-            try {
-                db.execSQL("ALTER TABLE messages ADD COLUMN saved_memories TEXT NOT NULL DEFAULT ''")
-            } catch (_: Exception) {
-            }
+            tryExec(db, "ALTER TABLE messages ADD COLUMN saved_memories TEXT NOT NULL DEFAULT ''")
         }
         if (oldVersion < 3) {
-            try {
-                db.execSQL("ALTER TABLE tasks ADD COLUMN repeat_daily INTEGER NOT NULL DEFAULT 0")
-            } catch (_: Exception) {
+            tryExec(db, "ALTER TABLE tasks ADD COLUMN repeat_daily INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 4) {
+            tryExec(db, "ALTER TABLE tasks ADD COLUMN is_critical INTEGER NOT NULL DEFAULT 0")
+            tryExec(db, "ALTER TABLE tasks ADD COLUMN snooze_count INTEGER NOT NULL DEFAULT 0")
+            tryExec(db, "ALTER TABLE messages ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 1")
+            tryExec(db, "ALTER TABLE messages ADD COLUMN image_note TEXT NOT NULL DEFAULT ''")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS chat_threads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'COMPANION',
+                    created_at_millis INTEGER NOT NULL,
+                    updated_at_millis INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS loud_alarms (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    label TEXT NOT NULL,
+                    trigger_at_millis INTEGER NOT NULL,
+                    repeat_daily INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                )
+                """.trimIndent()
+            )
+            val now = System.currentTimeMillis()
+            db.rawQuery("SELECT COUNT(*) FROM chat_threads", null).use { c ->
+                if (c.moveToFirst() && c.getInt(0) == 0) {
+                    val tv = ContentValues().apply {
+                        put("id", 1L)
+                        put("title", "Main Chat")
+                        put("mode", ChatMode.COMPANION.name)
+                        put("created_at_millis", now)
+                        put("updated_at_millis", now)
+                    }
+                    db.insert("chat_threads", null, tv)
+                }
             }
         }
     }
 
-    private fun seedWelcome(db: SQLiteDatabase) {
-        val values = ContentValues().apply {
-            put("sender", Sender.BOT.name)
-            put(
-                "text",
+    private fun tryExec(db: SQLiteDatabase, sql: String) {
+        try {
+            db.execSQL(sql)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun seedDefaultThreadAndWelcome(db: SQLiteDatabase) {
+        val now = System.currentTimeMillis()
+        val tv = ContentValues().apply {
+            put("id", 1L)
+            put("title", "Main Chat")
+            put("mode", ChatMode.COMPANION.name)
+            put("created_at_millis", now)
+            put("updated_at_millis", now)
+        }
+        db.insert("chat_threads", null, tv)
+        seedWelcomeInThread(db, 1L, ChatMode.COMPANION)
+    }
+
+    private fun seedWelcomeInThread(db: SQLiteDatabase, threadId: Long, mode: ChatMode) {
+        val greeting = when (mode) {
+            ChatMode.FREE_CHAT -> "Pure Free Chat open 💬 Ask anything, brainstorm, or explore ideas—I won't turn anything into tasks unless you explicitly ask."
+            ChatMode.PLANNING -> "Planning mode ready 📋 Voice-dump your rough day/night routine or snap a photo of your notebook list, and I'll organize it with you."
+            ChatMode.MENTAL_CHECK -> "Safe space 🌿 Tell me how your head is feeling right now. Zero rush, zero judgment."
+            ChatMode.GOGGINS_LOCKDOWN -> "Lockdown mode ON 🔥 No soft excuses here. Tell me what you've been putting off and let's get after it."
+            ChatMode.COMPANION ->
                 "Hey! I'm Small Potato 🥔\n\n" +
-                    "Think of me like a friend you can text anytime—about how you're feeling, random things you noticed today, mental health check-ins, or ideas you want suggestions on.\n\n" +
-                    "Whenever you *do* want me to remember something or ping you later like a friend, just mention it naturally in chat (type or tap 🎤). And whenever you want smarter AI replies, paste your Gemini key in Settings!"
-            )
+                    "Talk to me like ChatGPT or a close friend—vent, brainstorm, send a voice ramble 🎤, or snap a photo of your notebook list 📷.\n\n" +
+                    "You can also tell me things like \"ring an alarm in 10 mins\", \"switch to Goggins mode\", or add free Groq/OpenRouter/Gemini keys in Settings so you never run out of quota!"
+        }
+        val values = ContentValues().apply {
+            put("thread_id", threadId)
+            put("sender", Sender.BOT.name)
+            put("text", greeting)
             put("created_at_millis", System.currentTimeMillis())
             put("linked_task_ids", "")
             put("saved_memories", "")
+            put("image_note", "")
         }
         db.insert("messages", null, values)
     }
 
+    // ---- Chat Threads ----
+
+    @Synchronized
+    fun getAllThreads(): List<ChatThread> {
+        val list = mutableListOf<ChatThread>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM chat_threads ORDER BY updated_at_millis DESC, id ASC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(
+                    ChatThread(
+                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                        title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
+                        mode = ChatMode.fromString(cursor.getString(cursor.getColumnIndexOrThrow("mode"))),
+                        createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
+                        updatedAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at_millis"))
+                    )
+                )
+            }
+        }
+        if (list.isEmpty()) {
+            val now = System.currentTimeMillis()
+            val id = createThread("Main Chat", ChatMode.COMPANION)
+            return listOf(ChatThread(id, "Main Chat", ChatMode.COMPANION, now, now))
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getThreadById(threadId: Long): ChatThread? {
+        readableDatabase.rawQuery(
+            "SELECT * FROM chat_threads WHERE id = ? LIMIT 1",
+            arrayOf(threadId.toString())
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                return ChatThread(
+                    id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                    title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
+                    mode = ChatMode.fromString(cursor.getString(cursor.getColumnIndexOrThrow("mode"))),
+                    createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
+                    updatedAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at_millis"))
+                )
+            }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun createThread(title: String, mode: ChatMode): Long {
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("title", title.ifBlank { mode.displayName })
+            put("mode", mode.name)
+            put("created_at_millis", now)
+            put("updated_at_millis", now)
+        }
+        val id = writableDatabase.insert("chat_threads", null, cv)
+        seedWelcomeInThread(writableDatabase, id, mode)
+        return id
+    }
+
+    @Synchronized
+    fun updateThread(threadId: Long, title: String? = null, mode: ChatMode? = null, touch: Boolean = true) {
+        val cv = ContentValues()
+        if (title != null) cv.put("title", title.take(50))
+        if (mode != null) cv.put("mode", mode.name)
+        if (touch) cv.put("updated_at_millis", System.currentTimeMillis())
+        if (cv.size() > 0) {
+            writableDatabase.update("chat_threads", cv, "id = ?", arrayOf(threadId.toString()))
+        }
+    }
+
+    @Synchronized
+    fun deleteThread(threadId: Long) {
+        writableDatabase.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
+        writableDatabase.delete("chat_threads", "id = ?", arrayOf(threadId.toString()))
+    }
+
+    // ---- Tasks ----
+
     @Synchronized
     fun insertTask(task: TaskItem): Long {
-        val cv = taskToContentValues(task)
-        return writableDatabase.insert("tasks", null, cv)
+        return writableDatabase.insert("tasks", null, taskToContentValues(task))
     }
 
     @Synchronized
     fun updateTask(task: TaskItem) {
-        val cv = taskToContentValues(task)
-        writableDatabase.update("tasks", cv, "id = ?", arrayOf(task.id.toString()))
+        writableDatabase.update("tasks", taskToContentValues(task), "id = ?", arrayOf(task.id.toString()))
     }
 
     @Synchronized
@@ -136,12 +306,10 @@ class SmallPotatoDb(context: Context) :
     fun getAllTasks(): List<TaskItem> {
         val list = mutableListOf<TaskItem>()
         readableDatabase.rawQuery(
-            "SELECT * FROM tasks ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, COALESCE(remind_at_millis, 9999999999999) ASC, created_at_millis DESC",
+            "SELECT * FROM tasks ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, is_critical DESC, COALESCE(remind_at_millis, 9999999999999) ASC, created_at_millis DESC",
             null
         ).use { cursor ->
-            while (cursor.moveToNext()) {
-                list.add(cursorToTask(cursor))
-            }
+            while (cursor.moveToNext()) list.add(cursorToTask(cursor))
         }
         return list
     }
@@ -150,12 +318,10 @@ class SmallPotatoDb(context: Context) :
     fun getActiveTasks(): List<TaskItem> {
         val list = mutableListOf<TaskItem>()
         readableDatabase.rawQuery(
-            "SELECT * FROM tasks WHERE status = 'ACTIVE' ORDER BY COALESCE(remind_at_millis, 9999999999999) ASC, created_at_millis DESC",
+            "SELECT * FROM tasks WHERE status = 'ACTIVE' ORDER BY is_critical DESC, COALESCE(remind_at_millis, 9999999999999) ASC, created_at_millis DESC",
             null
         ).use { cursor ->
-            while (cursor.moveToNext()) {
-                list.add(cursorToTask(cursor))
-            }
+            while (cursor.moveToNext()) list.add(cursorToTask(cursor))
         }
         return list
     }
@@ -177,7 +343,6 @@ class SmallPotatoDb(context: Context) :
             }
             bucketOk && (excludeId == null || task.id != excludeId)
         }
-
         if (candidates.isEmpty()) return emptyList()
 
         val fresh = candidates.filter { (it.lastNudgedAtMillis ?: 0L) < sixHoursAgo }.shuffled()
@@ -186,23 +351,77 @@ class SmallPotatoDb(context: Context) :
     }
 
     @Synchronized
-    fun getResurfaceCandidates(limit: Int = 2): List<TaskItem> {
+    fun getResurfaceCandidates(minAgeDays: Int = 2, limit: Int = 2): List<TaskItem> {
         val now = System.currentTimeMillis()
-        val twoDaysAgo = now - 2L * 24 * 3600_000L
+        val cutoff = now - minAgeDays.coerceAtLeast(0).toLong() * 24L * 3600_000L
         val active = getActiveTasks()
 
-        val vault = active.filter { it.bucket == TaskBucket.IDEA_VAULT }
+        val vault = active.filter { it.bucket == TaskBucket.IDEA_VAULT && (it.lastNudgedAtMillis ?: it.createdAtMillis) <= cutoff }
             .sortedBy { it.lastNudgedAtMillis ?: it.createdAtMillis }
         if (vault.isNotEmpty()) return vault.take(limit)
 
-        return active.filter { it.createdAtMillis < twoDaysAgo && it.remindAtMillis == null }
+        return active.filter { it.createdAtMillis <= cutoff && it.remindAtMillis == null }
             .sortedBy { it.lastNudgedAtMillis ?: it.createdAtMillis }
             .take(limit)
     }
 
+    // ---- Loud Alarms ----
+
+    @Synchronized
+    fun insertAlarm(alarm: LoudAlarmItem): Long {
+        val cv = ContentValues().apply {
+            put("label", alarm.label)
+            put("trigger_at_millis", alarm.triggerAtMillis)
+            put("repeat_daily", if (alarm.repeatDaily) 1 else 0)
+            put("enabled", if (alarm.enabled) 1 else 0)
+        }
+        return writableDatabase.insert("loud_alarms", null, cv)
+    }
+
+    @Synchronized
+    fun updateAlarm(alarm: LoudAlarmItem) {
+        val cv = ContentValues().apply {
+            put("label", alarm.label)
+            put("trigger_at_millis", alarm.triggerAtMillis)
+            put("repeat_daily", if (alarm.repeatDaily) 1 else 0)
+            put("enabled", if (alarm.enabled) 1 else 0)
+        }
+        writableDatabase.update("loud_alarms", cv, "id = ?", arrayOf(alarm.id.toString()))
+    }
+
+    @Synchronized
+    fun deleteAlarm(id: Long) {
+        writableDatabase.delete("loud_alarms", "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun getAlarmById(id: Long): LoudAlarmItem? {
+        readableDatabase.rawQuery("SELECT * FROM loud_alarms WHERE id = ? LIMIT 1", arrayOf(id.toString())).use { c ->
+            return if (c.moveToFirst()) cursorToAlarm(c) else null
+        }
+    }
+
+    @Synchronized
+    fun getAllAlarms(): List<LoudAlarmItem> {
+        val list = mutableListOf<LoudAlarmItem>()
+        readableDatabase.rawQuery("SELECT * FROM loud_alarms ORDER BY enabled DESC, trigger_at_millis ASC", null).use { c ->
+            while (c.moveToNext()) list.add(cursorToAlarm(c))
+        }
+        return list
+    }
+
+    private fun cursorToAlarm(c: Cursor) = LoudAlarmItem(
+        id = c.getLong(c.getColumnIndexOrThrow("id")),
+        label = c.getString(c.getColumnIndexOrThrow("label")),
+        triggerAtMillis = c.getLong(c.getColumnIndexOrThrow("trigger_at_millis")),
+        repeatDaily = c.getInt(c.getColumnIndexOrThrow("repeat_daily")) == 1,
+        enabled = c.getInt(c.getColumnIndexOrThrow("enabled")) == 1
+    )
+
+    // ---- Memories ----
+
     @Synchronized
     fun insertMemory(memory: MemoryItem): Long {
-        // Avoid near-duplicate memory rows
         val existing = getAllMemories()
         val dup = existing.firstOrNull {
             it.content.equals(memory.content.trim(), ignoreCase = true)
@@ -238,10 +457,7 @@ class SmallPotatoDb(context: Context) :
     @Synchronized
     fun getAllMemories(): List<MemoryItem> {
         val list = mutableListOf<MemoryItem>()
-        readableDatabase.rawQuery(
-            "SELECT * FROM memories ORDER BY created_at_millis DESC",
-            null
-        ).use { cursor ->
+        readableDatabase.rawQuery("SELECT * FROM memories ORDER BY created_at_millis DESC", null).use { cursor ->
             val refIdx = cursor.getColumnIndexOrThrow("last_referenced_at_millis")
             while (cursor.moveToNext()) {
                 list.add(
@@ -259,56 +475,184 @@ class SmallPotatoDb(context: Context) :
     }
 
     @Synchronized
-    fun pickMemoryToResurface(): MemoryItem? {
-        val memories = getAllMemories()
-        if (memories.isEmpty()) return null
-        return memories.minByOrNull { it.lastReferencedAtMillis ?: it.createdAtMillis }
+    fun pickMemoriesToResurface(minAgeDays: Int = 3, limit: Int = 2): List<MemoryItem> {
+        val now = System.currentTimeMillis()
+        val cutoff = now - minAgeDays.coerceAtLeast(0).toLong() * 24L * 3600_000L
+        val all = getAllMemories()
+        val eligible = all.filter { (it.lastReferencedAtMillis ?: it.createdAtMillis) <= cutoff }
+        val pool = eligible.ifEmpty { all }
+        return pool.sortedBy { it.lastReferencedAtMillis ?: it.createdAtMillis }.take(limit)
     }
+
+    // ---- Messages (Paginated per Thread) ----
 
     @Synchronized
     fun insertMessage(message: ChatMessage): Long {
         val cv = ContentValues().apply {
+            put("thread_id", message.threadId)
             put("sender", message.sender.name)
             put("text", message.text)
             put("created_at_millis", message.createdAtMillis)
             put("linked_task_ids", message.linkedTaskIds.joinToString(","))
             put("saved_memories", message.savedMemories.joinToString("\n"))
+            put("image_note", message.imageNote)
         }
-        return writableDatabase.insert("messages", null, cv)
+        val id = writableDatabase.insert("messages", null, cv)
+        updateThread(message.threadId, touch = true)
+        return id
     }
 
     @Synchronized
-    fun getMessages(): List<ChatMessage> {
+    fun getRecentMessages(threadId: Long, limit: Int = 60): List<ChatMessage> {
         val list = mutableListOf<ChatMessage>()
         readableDatabase.rawQuery(
-            "SELECT * FROM messages ORDER BY created_at_millis ASC, id ASC",
-            null
+            "SELECT * FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?",
+            arrayOf(threadId.toString(), limit.toString())
         ).use { cursor ->
-            val memCol = cursor.getColumnIndex("saved_memories")
-            while (cursor.moveToNext()) {
-                val rawIds = cursor.getString(cursor.getColumnIndexOrThrow("linked_task_ids"))
-                val ids = rawIds.split(",").mapNotNull { it.trim().toLongOrNull() }
-                val rawMems = if (memCol >= 0) cursor.getString(memCol) ?: "" else ""
-                val mems = rawMems.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-                list.add(
-                    ChatMessage(
-                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
-                        sender = Sender.fromString(cursor.getString(cursor.getColumnIndexOrThrow("sender"))),
-                        text = cursor.getString(cursor.getColumnIndexOrThrow("text")),
-                        createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
-                        linkedTaskIds = ids,
-                        savedMemories = mems
-                    )
-                )
-            }
+            while (cursor.moveToNext()) list.add(cursorToMessage(cursor))
+        }
+        return list.reversed()
+    }
+
+    @Synchronized
+    fun getOlderMessages(threadId: Long, beforeId: Long, limit: Int = 60): List<ChatMessage> {
+        val list = mutableListOf<ChatMessage>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+            arrayOf(threadId.toString(), beforeId.toString(), limit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) list.add(cursorToMessage(cursor))
+        }
+        return list.reversed()
+    }
+
+    @Synchronized
+    fun getMessageCount(threadId: Long): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE thread_id = ?",
+            arrayOf(threadId.toString())
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    @Synchronized
+    fun getAllMessagesForBackup(): List<ChatMessage> {
+        val list = mutableListOf<ChatMessage>()
+        readableDatabase.rawQuery("SELECT * FROM messages ORDER BY id ASC", null).use { cursor ->
+            while (cursor.moveToNext()) list.add(cursorToMessage(cursor))
         }
         return list
     }
 
     @Synchronized
-    fun clearChatHistory() {
-        writableDatabase.delete("messages", null, null)
-        seedWelcome(writableDatabase)
+    fun clearThreadHistory(threadId: Long, mode: ChatMode) {
+        writableDatabase.delete("messages", "thread_id = ?", arrayOf(threadId.toString()))
+        seedWelcomeInThread(writableDatabase, threadId, mode)
+    }
+
+    @Synchronized
+    fun replaceAllDataFromBackup(
+        threads: List<ChatThread>,
+        messages: List<ChatMessage>,
+        tasks: List<TaskItem>,
+        memories: List<MemoryItem>,
+        alarms: List<LoudAlarmItem>
+    ) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("messages", null, null)
+            db.delete("chat_threads", null, null)
+            db.delete("tasks", null, null)
+            db.delete("memories", null, null)
+            db.delete("loud_alarms", null, null)
+
+            if (threads.isEmpty()) {
+                val now = System.currentTimeMillis()
+                db.insert("chat_threads", null, ContentValues().apply {
+                    put("id", 1L)
+                    put("title", "Main Chat")
+                    put("mode", ChatMode.COMPANION.name)
+                    put("created_at_millis", now)
+                    put("updated_at_millis", now)
+                })
+            } else {
+                threads.forEach { t ->
+                    db.insert("chat_threads", null, ContentValues().apply {
+                        put("id", t.id)
+                        put("title", t.title)
+                        put("mode", t.mode.name)
+                        put("created_at_millis", t.createdAtMillis)
+                        put("updated_at_millis", t.updatedAtMillis)
+                    })
+                }
+            }
+
+            tasks.forEach { t ->
+                val cv = taskToContentValues(t).apply { put("id", t.id) }
+                db.insert("tasks", null, cv)
+            }
+
+            memories.forEach { m ->
+                db.insert("memories", null, ContentValues().apply {
+                    put("id", m.id)
+                    put("content", m.content)
+                    put("tag", m.tag)
+                    put("created_at_millis", m.createdAtMillis)
+                    if (m.lastReferencedAtMillis != null) put("last_referenced_at_millis", m.lastReferencedAtMillis)
+                    else putNull("last_referenced_at_millis")
+                })
+            }
+
+            alarms.forEach { a ->
+                db.insert("loud_alarms", null, ContentValues().apply {
+                    put("id", a.id)
+                    put("label", a.label)
+                    put("trigger_at_millis", a.triggerAtMillis)
+                    put("repeat_daily", if (a.repeatDaily) 1 else 0)
+                    put("enabled", if (a.enabled) 1 else 0)
+                })
+            }
+
+            messages.forEach { m ->
+                db.insert("messages", null, ContentValues().apply {
+                    put("id", m.id)
+                    put("thread_id", m.threadId)
+                    put("sender", m.sender.name)
+                    put("text", m.text)
+                    put("created_at_millis", m.createdAtMillis)
+                    put("linked_task_ids", m.linkedTaskIds.joinToString(","))
+                    put("saved_memories", m.savedMemories.joinToString("\n"))
+                    put("image_note", m.imageNote)
+                })
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun cursorToMessage(cursor: Cursor): ChatMessage {
+        val threadCol = cursor.getColumnIndex("thread_id")
+        val memCol = cursor.getColumnIndex("saved_memories")
+        val imgCol = cursor.getColumnIndex("image_note")
+        val rawIds = cursor.getString(cursor.getColumnIndexOrThrow("linked_task_ids"))
+        val ids = rawIds.split(",").mapNotNull { it.trim().toLongOrNull() }
+        val rawMems = if (memCol >= 0) cursor.getString(memCol) ?: "" else ""
+        val mems = rawMems.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+
+        return ChatMessage(
+            id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+            threadId = if (threadCol >= 0) cursor.getLong(threadCol) else 1L,
+            sender = Sender.fromString(cursor.getString(cursor.getColumnIndexOrThrow("sender"))),
+            text = cursor.getString(cursor.getColumnIndexOrThrow("text")),
+            createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
+            linkedTaskIds = ids,
+            savedMemories = mems,
+            imageNote = if (imgCol >= 0) cursor.getString(imgCol) ?: "" else ""
+        )
     }
 
     private fun taskToContentValues(task: TaskItem): ContentValues {
@@ -318,32 +662,27 @@ class SmallPotatoDb(context: Context) :
             put("bucket", task.bucket.name)
             put("category", task.category)
             put("estimated_minutes", task.estimatedMinutes)
-            if (task.remindAtMillis != null) {
-                put("remind_at_millis", task.remindAtMillis)
-            } else {
-                putNull("remind_at_millis")
-            }
+            if (task.remindAtMillis != null) put("remind_at_millis", task.remindAtMillis)
+            else putNull("remind_at_millis")
             put("repeat_daily", if (task.repeatDaily) 1 else 0)
+            put("is_critical", if (task.isCritical) 1 else 0)
+            put("snooze_count", task.snoozeCount)
             put("deep_warmup_sent", if (task.deepWarmupSent) 1 else 0)
             put("deep_halfway_sent", if (task.deepHalfwaySent) 1 else 0)
             put("status", task.status.name)
-            if (task.lastNudgedAtMillis != null) {
-                put("last_nudged_at_millis", task.lastNudgedAtMillis)
-            } else {
-                putNull("last_nudged_at_millis")
-            }
+            if (task.lastNudgedAtMillis != null) put("last_nudged_at_millis", task.lastNudgedAtMillis)
+            else putNull("last_nudged_at_millis")
             put("created_at_millis", task.createdAtMillis)
-            if (task.completedAtMillis != null) {
-                put("completed_at_millis", task.completedAtMillis)
-            } else {
-                putNull("completed_at_millis")
-            }
+            if (task.completedAtMillis != null) put("completed_at_millis", task.completedAtMillis)
+            else putNull("completed_at_millis")
         }
     }
 
     private fun cursorToTask(cursor: Cursor): TaskItem {
         val remindIdx = cursor.getColumnIndexOrThrow("remind_at_millis")
         val repeatIdx = cursor.getColumnIndex("repeat_daily")
+        val criticalIdx = cursor.getColumnIndex("is_critical")
+        val snoozeIdx = cursor.getColumnIndex("snooze_count")
         val nudgedIdx = cursor.getColumnIndexOrThrow("last_nudged_at_millis")
         val completedIdx = cursor.getColumnIndexOrThrow("completed_at_millis")
 
@@ -356,6 +695,8 @@ class SmallPotatoDb(context: Context) :
             estimatedMinutes = cursor.getInt(cursor.getColumnIndexOrThrow("estimated_minutes")),
             remindAtMillis = if (cursor.isNull(remindIdx)) null else cursor.getLong(remindIdx),
             repeatDaily = repeatIdx >= 0 && cursor.getInt(repeatIdx) == 1,
+            isCritical = criticalIdx >= 0 && cursor.getInt(criticalIdx) == 1,
+            snoozeCount = if (snoozeIdx >= 0) cursor.getInt(snoozeIdx) else 0,
             deepWarmupSent = cursor.getInt(cursor.getColumnIndexOrThrow("deep_warmup_sent")) == 1,
             deepHalfwaySent = cursor.getInt(cursor.getColumnIndexOrThrow("deep_halfway_sent")) == 1,
             status = TaskStatus.fromString(cursor.getString(cursor.getColumnIndexOrThrow("status"))),
@@ -367,6 +708,6 @@ class SmallPotatoDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "small_potato.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

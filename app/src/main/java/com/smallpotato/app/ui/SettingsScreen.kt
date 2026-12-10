@@ -53,8 +53,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.smallpotato.app.model.AggressiveReminderLevel
+import com.smallpotato.app.model.AiProvider
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
+import com.smallpotato.app.model.ResurfaceSource
+import com.smallpotato.app.model.UserPatternProfile
 import com.smallpotato.app.ui.theme.PotatoMotion
 import com.smallpotato.app.ui.theme.rememberReducedMotion
 import java.util.Calendar
@@ -63,28 +67,30 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
-    fetchedModels: List<String>,
-    modelTestMessage: String?,
-    isTestingKey: Boolean,
+    patternProfile: UserPatternProfile,
+    fetchedModelsByProvider: Map<AiProvider, List<String>>,
+    providerTestMessages: Map<AiProvider, String>,
+    testingProvider: AiProvider?,
     hasNotifPermission: Boolean,
     canExactAlarm: Boolean,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onTestAndFetchModels: (String) -> Unit,
+    onTestProvider: (AiProvider, String) -> Unit,
+    onRefreshPatternsNow: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onTriggerTestCheckIn: () -> Unit,
     onTriggerTestResurface: () -> Unit,
     onRequestNotifPermission: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onClearChat: () -> Unit
+    onClearCurrentChat: () -> Unit
 ) {
     val context = LocalContext.current
-    var botNameInput by remember(settings.botName) { mutableStateOf(settings.botName) }
-    var apiKeyInput by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
-    var modelInput by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
-    var customInstrInput by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
-    var showKey by remember { mutableStateOf(false) }
-    var confirmClearChat by remember { mutableStateOf(false) }
     val reducedMotion = rememberReducedMotion()
+    var botNameInput by remember(settings.botName) { mutableStateOf(settings.botName) }
+    var customInstrInput by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
+    var selectedProviderTab by remember(settings.primaryProvider) { mutableStateOf(settings.primaryProvider) }
+    var confirmClearChat by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -99,76 +105,95 @@ fun SettingsScreen(
             fontWeight = FontWeight.Bold
         )
 
-        // 1. Gemini API Brain
-        SettingsSectionCard("1. AI Brain (Free Gemini Key)") {
-            OutlinedTextField(
-                value = apiKeyInput,
-                onValueChange = {
-                    apiKeyInput = it
-                    onUpdateSettings { s -> s.copy(geminiApiKey = it.trim()) }
-                },
-                label = { Text("Gemini API Key (from Google AI Studio)") },
-                singleLine = true,
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(
-                            if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "Toggle key visibility"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = modelInput,
-                onValueChange = {
-                    modelInput = it
-                    onUpdateSettings { s -> s.copy(geminiModel = it.trim()) }
-                },
-                label = { Text("Gemini Model ID") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = { onTestAndFetchModels(apiKeyInput) },
-                enabled = !isTestingKey && apiKeyInput.isNotBlank()
+        // 1. Multi-Provider AI Brains & Auto-Switching
+        SettingsSectionCard("1. AI Providers & Auto-Backup Switching") {
+            Text("Primary AI provider:", style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(if (isTestingKey) "Probing free models..." else "Test Key & Auto-Pick Free Model")
-            }
-            modelTestMessage?.let { msg ->
-                Spacer(Modifier.height(6.dp))
-                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            }
-            if (fetchedModels.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    fetchedModels.take(8).forEach { m ->
-                        FilterChip(
-                            selected = modelInput == m,
-                            onClick = {
-                                modelInput = m
-                                onUpdateSettings { s -> s.copy(geminiModel = m) }
-                            },
-                            label = { Text(m, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
+                AiProvider.entries.forEach { p ->
+                    FilterChip(
+                        selected = settings.primaryProvider == p,
+                        onClick = {
+                            selectedProviderTab = p
+                            onUpdateSettings { it.copy(primaryProvider = p) }
+                        },
+                        label = { Text(p.displayName) }
+                    )
                 }
             }
+
             SettingsToggleRow(
-                title = "Offline parser only",
-                subtitle = "Skip calling Gemini even when online",
+                title = "Auto-switch models & providers",
+                subtitle = "Automatically jumps to backup models/providers on quota (429) or errors",
+                checked = settings.autoSwitchProviders,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoSwitchProviders = v) } }
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text("Configure keys (tap tab to edit any provider):", style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AiProvider.entries.forEach { p ->
+                    val hasKey = when (p) {
+                        AiProvider.GEMINI -> settings.geminiApiKey.isNotBlank()
+                        AiProvider.GROQ -> settings.groqApiKey.isNotBlank()
+                        AiProvider.OPENROUTER -> settings.openRouterApiKey.isNotBlank()
+                        AiProvider.MISTRAL -> settings.mistralApiKey.isNotBlank()
+                    }
+                    FilterChip(
+                        selected = selectedProviderTab == p,
+                        onClick = { selectedProviderTab = p },
+                        label = { Text(p.name + if (hasKey) " ✓" else "") }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            ProviderKeyEditor(
+                provider = selectedProviderTab,
+                settings = settings,
+                fetchedModels = fetchedModelsByProvider[selectedProviderTab].orEmpty(),
+                statusMessage = providerTestMessages[selectedProviderTab],
+                isTesting = testingProvider == selectedProviderTab,
+                onKeyChange = { newKey ->
+                    onUpdateSettings { s ->
+                        when (selectedProviderTab) {
+                            AiProvider.GEMINI -> s.copy(geminiApiKey = newKey.trim())
+                            AiProvider.GROQ -> s.copy(groqApiKey = newKey.trim())
+                            AiProvider.OPENROUTER -> s.copy(openRouterApiKey = newKey.trim())
+                            AiProvider.MISTRAL -> s.copy(mistralApiKey = newKey.trim())
+                        }
+                    }
+                },
+                onModelChange = { newModel ->
+                    onUpdateSettings { s ->
+                        when (selectedProviderTab) {
+                            AiProvider.GEMINI -> s.copy(geminiModel = newModel.trim())
+                            AiProvider.GROQ -> s.copy(groqModel = newModel.trim())
+                            AiProvider.OPENROUTER -> s.copy(openRouterModel = newModel.trim())
+                            AiProvider.MISTRAL -> s.copy(mistralModel = newModel.trim())
+                        }
+                    }
+                },
+                onTest = { key -> onTestProvider(selectedProviderTab, key) }
+            )
+
+            SettingsToggleRow(
+                title = "Offline mode only",
+                subtitle = "Never call online AI providers",
                 checked = settings.offlineFallbackOnly,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(offlineFallbackOnly = v) } }
             )
         }
 
-        // 2. Personality Switcher & Custom Instructions
+        // 2. Friend Name, Personalities (including Goggins!) & Custom Instructions
         SettingsSectionCard("2. Friend Name, Personality & Custom Rules") {
             OutlinedTextField(
                 value = botNameInput,
@@ -217,25 +242,108 @@ fun SettingsScreen(
                     onUpdateSettings { s -> s.copy(customInstructions = it) }
                 },
                 label = { Text("Custom Instructions for Small Potato") },
-                placeholder = { Text("e.g. Never put drawing in Deep Task, remind me playfully, speak Hinglish...") },
+                placeholder = { Text("e.g. Remind me to plan tomorrow before midnight...") },
                 minLines = 2,
                 maxLines = 5,
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
-        // 3. Voice Typing
-        SettingsSectionCard("3. Voice Typing") {
+        // 3. Adaptive Pattern Learning
+        SettingsSectionCard("3. Adaptive Pattern Learning") {
+            Text(
+                text = "Completed: ${patternProfile.totalCompleted} • Snoozed: ${patternProfile.totalSnoozed}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = patternProfile.learnedSummary.ifBlank {
+                    "Still learning your rhythm! As you chat, complete sparks, or snooze tasks, Small Potato adapts to what motivates you."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onRefreshPatternsNow) {
+                Text("Refresh Pattern Summary Now")
+            }
+        }
+
+        // 4. Voice & Streaming Experience
+        SettingsSectionCard("4. Voice Typing & Chat Streaming") {
+            SettingsToggleRow(
+                title = "Whisper Voice Recording (via Groq)",
+                subtitle = "Lets you pause & ramble freely without cutoffs (falls back to Android mic if no Groq key)",
+                checked = settings.useWhisperVoice,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(useWhisperVoice = v) } }
+            )
             SettingsToggleRow(
                 title = "Auto-send after speaking",
-                subtitle = "If off, spoken text goes into the text box so you can edit first",
+                subtitle = "If off, voice text goes into the text box so you can edit first",
                 checked = settings.voiceAutoSend,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(voiceAutoSend = v) } }
             )
+            SettingsToggleRow(
+                title = "Stream replies live",
+                subtitle = "Words appear immediately as the AI thinks, like ChatGPT",
+                checked = settings.streamReplies,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(streamReplies = v) } }
+            )
         }
 
-        // 4. Daily Check-Ins & Quiet Hours
-        SettingsSectionCard("4. Daily Check-Ins & Quiet Hours") {
+        // 5. Aggressive Reminders & Consequence Motivation
+        SettingsSectionCard("5. Aggressive Reminders & Consequences") {
+            Text("Aggressive follow-up checks:", style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.height(4.dp))
+            AggressiveReminderLevel.entries.forEach { lvl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onUpdateSettings { it.copy(aggressiveLevel = lvl) } }
+                        .padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            lvl.label,
+                            fontWeight = if (settings.aggressiveLevel == lvl) FontWeight.Bold else FontWeight.Normal,
+                            color = if (settings.aggressiveLevel == lvl) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(lvl.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (settings.aggressiveLevel == lvl) {
+                        Text("✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = settings.aggressiveLevel != AggressiveReminderLevel.OFF) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Follow-up check interval:", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(10, 15, 30).forEach { mins ->
+                            FilterChip(
+                                selected = settings.aggressiveIntervalMinutes == mins,
+                                onClick = { onUpdateSettings { it.copy(aggressiveIntervalMinutes = mins) } },
+                                label = { Text("Every ${mins}m") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsToggleRow(
+                title = "Consequence-based motivation",
+                subtitle = "Points out realistic consequences of skipping (e.g. tomorrow's brain fog) + a tiny 2m fix",
+                checked = settings.consequenceMotivationEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(consequenceMotivationEnabled = v) } }
+            )
+        }
+
+        // 6. Daily Check-Ins & Quiet Hours
+        SettingsSectionCard("6. Daily Check-Ins & Quiet Hours") {
             SettingsToggleRow(
                 title = "Daily 10-Min Spark Check-Ins",
                 subtitle = "Suggests 2–3 untimed sparks at your chosen times",
@@ -299,11 +407,7 @@ fun SettingsScreen(
                 checked = settings.quietHoursEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(quietHoursEnabled = v) } }
             )
-            AnimatedVisibility(
-                visible = settings.quietHoursEnabled,
-                enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
-                exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
-            ) {
+            AnimatedVisibility(visible = settings.quietHoursEnabled) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -311,43 +415,122 @@ fun SettingsScreen(
                                 onUpdateSettings { it.copy(quietStart = picked) }
                             }
                         }
-                    ) {
-                        Text("Start: ${settings.quietStart}")
-                    }
+                    ) { Text("Start: ${settings.quietStart}") }
                     OutlinedButton(
                         onClick = {
                             showTimePicker(context, settings.quietEnd) { picked ->
                                 onUpdateSettings { it.copy(quietEnd = picked) }
                             }
                         }
-                    ) {
-                        Text("End: ${settings.quietEnd}")
-                    }
+                    ) { Text("End: ${settings.quietEnd}") }
                 }
             }
         }
 
-        // 5. Deep Tasks, Sparks & Weekly Idea Check-In
-        SettingsSectionCard("5. Deep Tasks, Timer & Weekly Resurface") {
+        // 7. Customizable Forgotten-Idea Check-In & Deep Defaults
+        SettingsSectionCard("7. Forgotten-Idea Check-In (Multi-Day) & Deep Tasks") {
+            SettingsToggleRow(
+                title = "Forgotten Idea & Memory Check-Ins",
+                subtitle = "Select 1 to 7 days a week to gently resurface untouched ideas & memories",
+                checked = settings.weeklyResurfaceEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(weeklyResurfaceEnabled = v) } }
+            )
+            AnimatedVisibility(visible = settings.weeklyResurfaceEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val allDays = listOf(
+                        Calendar.SUNDAY to "Sun",
+                        Calendar.MONDAY to "Mon",
+                        Calendar.TUESDAY to "Tue",
+                        Calendar.WEDNESDAY to "Wed",
+                        Calendar.THURSDAY to "Thu",
+                        Calendar.FRIDAY to "Fri",
+                        Calendar.SATURDAY to "Sat"
+                    )
+                    Text("Days (${settings.resurfaceDaysOfWeek.size}/7 selected):", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        allDays.forEach { (dayInt, label) ->
+                            val selected = settings.resurfaceDaysOfWeek.contains(dayInt)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val next = settings.resurfaceDaysOfWeek.toMutableSet()
+                                    if (selected && next.size > 1) next.remove(dayInt) else next.add(dayInt)
+                                    onUpdateSettings { it.copy(resurfaceDaysOfWeek = next) }
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                showTimePicker(context, settings.weeklyResurfaceTime) { picked ->
+                                    onUpdateSettings { it.copy(weeklyResurfaceTime = picked) }
+                                }
+                            }
+                        ) { Text("Time: ${settings.weeklyResurfaceTime}") }
+
+                        listOf(1, 2, 3).forEach { count ->
+                            FilterChip(
+                                selected = settings.resurfaceCount == count,
+                                onClick = { onUpdateSettings { it.copy(resurfaceCount = count) } },
+                                label = { Text("$count item${if (count > 1) "s" else ""}") }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ResurfaceSource.entries.forEach { src ->
+                            FilterChip(
+                                selected = settings.resurfaceSource == src,
+                                onClick = { onUpdateSettings { it.copy(resurfaceSource = src) } },
+                                label = { Text(src.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1, 3, 7, 14).forEach { days ->
+                            FilterChip(
+                                selected = settings.resurfaceMinAgeDays == days,
+                                onClick = { onUpdateSettings { it.copy(resurfaceMinAgeDays = days) } },
+                                label = { Text("Untouched ${days}d+", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
             Text("Deep Task warm-up heads-up:", style = MaterialTheme.typography.labelMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(0, 10, 15, 30).forEach { mins ->
                     FilterChip(
                         selected = settings.deepWarmupMinutes == mins,
                         onClick = { onUpdateSettings { it.copy(deepWarmupMinutes = mins) } },
-                        label = { Text(if (mins == 0) "Off" else "${mins}m before") }
+                        label = { Text(if (mins == 0) "Off" else "${mins}m") }
                     )
                 }
             }
-
             SettingsToggleRow(
                 title = "Halfway check-in on Deep Tasks",
                 subtitle = "Gentle mid-session nudge so you don't drift off",
                 checked = settings.deepHalfwayCheckInEnabled,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(deepHalfwayCheckInEnabled = v) } }
             )
-
-            Text("Default micro-spark duration:", style = MaterialTheme.typography.labelMedium)
+            Text("Default spark length:", style = MaterialTheme.typography.labelMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(5, 10, 15).forEach { mins ->
                     FilterChip(
@@ -357,53 +540,28 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-            SettingsToggleRow(
-                title = "Weekly Forgotten Idea Check-In",
-                subtitle = "Gently resurfaces old promises to try for 10m or drop guilt-free",
-                checked = settings.weeklyResurfaceEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(weeklyResurfaceEnabled = v) } }
+        // 8. Export / Import Backup
+        SettingsSectionCard("8. Backup & Restore (Safe Updates)") {
+            Text(
+                text = "Save every chat thread, memory, task, alarm, and setting into one .json file so you never lose data.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            AnimatedVisibility(
-                visible = settings.weeklyResurfaceEnabled,
-                enter = expandVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut)) + fadeIn(),
-                exit = shrinkVertically(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_FAST)) + fadeOut()
-            ) {
-                val days = listOf(
-                    Calendar.SUNDAY to "Sun",
-                    Calendar.MONDAY to "Mon",
-                    Calendar.WEDNESDAY to "Wed",
-                    Calendar.FRIDAY to "Fri",
-                    Calendar.SATURDAY to "Sat"
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    days.forEach { (dayInt, label) ->
-                        FilterChip(
-                            selected = settings.weeklyResurfaceDayOfWeek == dayInt,
-                            onClick = { onUpdateSettings { it.copy(weeklyResurfaceDayOfWeek = dayInt) } },
-                            label = { Text(label) }
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showTimePicker(context, settings.weeklyResurfaceTime) { picked ->
-                                onUpdateSettings { it.copy(weeklyResurfaceTime = picked) }
-                            }
-                        }
-                    ) {
-                        Text(settings.weeklyResurfaceTime)
-                    }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = onExportBackup, modifier = Modifier.weight(1f)) {
+                    Text("Export Backup")
+                }
+                OutlinedButton(onClick = onImportBackup, modifier = Modifier.weight(1f)) {
+                    Text("Import Backup")
                 }
             }
         }
 
-        // 6. Phone Reliability & Quick Tests
-        SettingsSectionCard("6. Phone Reliability & Notification Tests") {
+        // 9. Phone Reliability & Tests
+        SettingsSectionCard("9. Phone Reliability & Notification Tests") {
             Text(
                 text = "Notifications: ${if (hasNotifPermission) "Allowed ✓" else "Blocked ✕"}   •   Exact Alarms: ${if (canExactAlarm) "Allowed ✓" else "Limited ⚠"}",
                 style = MaterialTheme.typography.bodySmall
@@ -414,61 +572,131 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!hasNotifPermission) {
-                    OutlinedButton(onClick = onRequestNotifPermission) {
-                        Text("Allow Notifications")
-                    }
+                    OutlinedButton(onClick = onRequestNotifPermission) { Text("Allow Notifications") }
                 }
                 if (!canExactAlarm) {
-                    OutlinedButton(onClick = onOpenExactAlarmSettings) {
-                        Text("Allow Exact Alarms")
-                    }
+                    OutlinedButton(onClick = onOpenExactAlarmSettings) { Text("Allow Exact Alarms") }
                 }
-                OutlinedButton(onClick = onOpenBatterySettings) {
-                    Text("Battery -> Unrestricted")
-                }
+                OutlinedButton(onClick = onOpenBatterySettings) { Text("Battery -> Unrestricted") }
             }
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(onClick = onTriggerTestCheckIn) {
-                    Text("Test Spark Notification")
-                }
-                OutlinedButton(onClick = onTriggerTestResurface) {
-                    Text("Test Idea Nudge")
-                }
+                Button(onClick = onTriggerTestCheckIn) { Text("Test Spark Notification") }
+                OutlinedButton(onClick = onTriggerTestResurface) { Text("Test Idea Nudge") }
             }
         }
 
         TextButton(onClick = { confirmClearChat = true }) {
-            Text("Clear Chat History", color = MaterialTheme.colorScheme.error)
+            Text("Clear Current Chat Thread", color = MaterialTheme.colorScheme.error)
         }
-
         Spacer(Modifier.height(24.dp))
     }
 
     if (confirmClearChat) {
         AlertDialog(
             onDismissRequest = { confirmClearChat = false },
-            title = { Text("Clear chat messages?") },
-            text = { Text("Your saved tasks and sparks stay safe—only chat messages will reset.") },
+            title = { Text("Clear messages in this chat?") },
+            text = { Text("Your saved tasks, memories, and other chat threads stay safe.") },
             confirmButton = {
-                Button(
-                    onClick = {
-                        onClearChat()
-                        confirmClearChat = false
-                    }
-                ) {
-                    Text("Clear")
-                }
+                Button(onClick = { onClearCurrentChat(); confirmClearChat = false }) { Text("Clear") }
             },
             dismissButton = {
-                OutlinedButton(onClick = { confirmClearChat = false }) {
-                    Text("Cancel")
-                }
+                OutlinedButton(onClick = { confirmClearChat = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ProviderKeyEditor(
+    provider: AiProvider,
+    settings: AppSettings,
+    fetchedModels: List<String>,
+    statusMessage: String?,
+    isTesting: Boolean,
+    onKeyChange: (String) -> Unit,
+    onModelChange: (String) -> Unit,
+    onTest: (String) -> Unit
+) {
+    val currentKey = when (provider) {
+        AiProvider.GEMINI -> settings.geminiApiKey
+        AiProvider.GROQ -> settings.groqApiKey
+        AiProvider.OPENROUTER -> settings.openRouterApiKey
+        AiProvider.MISTRAL -> settings.mistralApiKey
+    }
+    val currentModel = when (provider) {
+        AiProvider.GEMINI -> settings.geminiModel
+        AiProvider.GROQ -> settings.groqModel
+        AiProvider.OPENROUTER -> settings.openRouterModel
+        AiProvider.MISTRAL -> settings.mistralModel
+    }
+    var keyInput by remember(provider, currentKey) { mutableStateOf(currentKey) }
+    var modelInput by remember(provider, currentModel) { mutableStateOf(currentModel) }
+    var showKey by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = keyInput,
+            onValueChange = {
+                keyInput = it
+                onKeyChange(it)
+            },
+            label = { Text("${provider.displayName} API Key") },
+            singleLine = true,
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showKey = !showKey }) {
+                    Icon(
+                        if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = "Toggle key visibility"
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = modelInput,
+            onValueChange = {
+                modelInput = it
+                onModelChange(it)
+            },
+            label = { Text("${provider.displayName} Model ID") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Button(
+            onClick = { onTest(keyInput) },
+            enabled = !isTesting && keyInput.isNotBlank()
+        ) {
+            Text(if (isTesting) "Probing ${provider.displayName}..." else "Test ${provider.displayName} & Auto-Pick Model")
+        }
+
+        statusMessage?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
+        if (fetchedModels.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                fetchedModels.take(8).forEach { m ->
+                    FilterChip(
+                        selected = modelInput == m,
+                        onClick = {
+                            modelInput = m
+                            onModelChange(m)
+                        },
+                        label = { Text(m, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -486,11 +714,7 @@ private fun SettingsSectionCard(
             .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Text(text = title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             content()
         }
@@ -512,11 +736,7 @@ private fun SettingsToggleRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
@@ -533,9 +753,7 @@ private fun showTimePicker(
     val initM = parts.getOrNull(1)?.toIntOrNull() ?: 0
     TimePickerDialog(
         context,
-        { _, h, m ->
-            onPicked(String.format(Locale.US, "%02d:%02d", h, m))
-        },
+        { _, h, m -> onPicked(String.format(Locale.US, "%02d:%02d", h, m)) },
         initH,
         initM,
         true

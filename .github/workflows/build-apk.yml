@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-apk:
-    name: Compile Debug APK
+    name: Compile Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -26,6 +26,23 @@ jobs:
           accept-android-sdk-licenses: true
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
+      - name: Cache signing keystore across builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: smallpotato-debug-keystore-v1
+
+      - name: Ensure consistent debug keystore exists
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=SmallPotato,O=SmallPotato,C=US"
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -33,11 +50,11 @@ jobs:
           validate-wrappers: false
           cache-provider: 'basic'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - name: Build Optimized Release APK
+        run: gradle assembleRelease
 
-      - name: Upload Small Potato APK
+      - name: Upload Small Potato Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: small-potato-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: small-potato-release-apk
+          path: app/build/outputs/apk/release/app-release.apk

@@ -3,9 +3,13 @@ package com.smallpotato.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.smallpotato.app.model.ActiveTimerState
+import com.smallpotato.app.model.AggressiveReminderLevel
+import com.smallpotato.app.model.AiProvider
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.ResurfaceSource
+import com.smallpotato.app.model.UserPatternProfile
 import java.util.Calendar
 
 class PrefsStore(context: Context) {
@@ -18,13 +22,34 @@ class PrefsStore(context: Context) {
             .map { it.trim() }
             .filter { it.matches(Regex("^\\d{2}:\\d{2}$")) }
 
+        val rawDays = prefs.getString(KEY_RESURFACE_DAYS, null)
+        val parsedDays = if (rawDays != null) {
+            rawDays.split(",").mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in Calendar.SUNDAY..Calendar.SATURDAY }
+                .toSet()
+        } else {
+            val legacyDay = prefs.getInt(KEY_RESURFACE_DAY, Calendar.SUNDAY)
+            setOf(legacyDay.coerceIn(Calendar.SUNDAY, Calendar.SATURDAY))
+        }
+
         return AppSettings(
             botName = prefs.getString(KEY_BOT_NAME, "Small Potato") ?: "Small Potato",
+            primaryProvider = AiProvider.fromString(prefs.getString(KEY_PRIMARY_PROVIDER, null)),
+            autoSwitchProviders = prefs.getBoolean(KEY_AUTO_SWITCH, true),
             geminiApiKey = prefs.getString(KEY_API_KEY, "") ?: "",
             geminiModel = prefs.getString(KEY_MODEL, "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite",
+            groqApiKey = prefs.getString(KEY_GROQ_KEY, "") ?: "",
+            groqModel = prefs.getString(KEY_GROQ_MODEL, "llama-3.3-70b-versatile") ?: "llama-3.3-70b-versatile",
+            openRouterApiKey = prefs.getString(KEY_OR_KEY, "") ?: "",
+            openRouterModel = prefs.getString(KEY_OR_MODEL, "mistralai/mistral-small-3.1-24b-instruct:free")
+                ?: "mistralai/mistral-small-3.1-24b-instruct:free",
+            mistralApiKey = prefs.getString(KEY_MISTRAL_KEY, "") ?: "",
+            mistralModel = prefs.getString(KEY_MISTRAL_MODEL, "mistral-small-latest") ?: "mistral-small-latest",
             personality = BotPersonality.fromString(prefs.getString(KEY_PERSONALITY, null)),
             customInstructions = prefs.getString(KEY_CUSTOM_INSTRUCTIONS, "") ?: "",
             voiceAutoSend = prefs.getBoolean(KEY_VOICE_AUTO_SEND, true),
+            useWhisperVoice = prefs.getBoolean(KEY_USE_WHISPER, true),
+            streamReplies = prefs.getBoolean(KEY_STREAM_REPLIES, true),
             energyMode = EnergyMode.fromString(prefs.getString(KEY_ENERGY_MODE, null)),
             checkInsEnabled = prefs.getBoolean(KEY_CHECKINS_ENABLED, true),
             checkInTimes = checkInTimes,
@@ -34,9 +59,15 @@ class PrefsStore(context: Context) {
             deepWarmupMinutes = prefs.getInt(KEY_DEEP_WARMUP_MINS, 15),
             deepHalfwayCheckInEnabled = prefs.getBoolean(KEY_DEEP_HALFWAY, true),
             defaultSparkMinutes = prefs.getInt(KEY_SPARK_MINS, 10),
+            aggressiveLevel = AggressiveReminderLevel.fromString(prefs.getString(KEY_AGGRESSIVE_LEVEL, null)),
+            aggressiveIntervalMinutes = prefs.getInt(KEY_AGGRESSIVE_INTERVAL, 15),
+            consequenceMotivationEnabled = prefs.getBoolean(KEY_CONSEQUENCE_ENABLED, true),
             weeklyResurfaceEnabled = prefs.getBoolean(KEY_RESURFACE_ENABLED, true),
-            weeklyResurfaceDayOfWeek = prefs.getInt(KEY_RESURFACE_DAY, Calendar.SUNDAY),
+            resurfaceDaysOfWeek = parsedDays.ifEmpty { setOf(Calendar.SUNDAY) },
             weeklyResurfaceTime = prefs.getString(KEY_RESURFACE_TIME, "18:00") ?: "18:00",
+            resurfaceCount = prefs.getInt(KEY_RESURFACE_COUNT, 2).coerceIn(1, 3),
+            resurfaceSource = ResurfaceSource.fromString(prefs.getString(KEY_RESURFACE_SOURCE, null)),
+            resurfaceMinAgeDays = prefs.getInt(KEY_RESURFACE_MIN_AGE, 3),
             offlineFallbackOnly = prefs.getBoolean(KEY_OFFLINE_ONLY, false)
         )
     }
@@ -44,11 +75,21 @@ class PrefsStore(context: Context) {
     fun saveSettings(settings: AppSettings) {
         prefs.edit()
             .putString(KEY_BOT_NAME, settings.botName.trim().ifEmpty { "Small Potato" })
+            .putString(KEY_PRIMARY_PROVIDER, settings.primaryProvider.name)
+            .putBoolean(KEY_AUTO_SWITCH, settings.autoSwitchProviders)
             .putString(KEY_API_KEY, settings.geminiApiKey.trim())
             .putString(KEY_MODEL, settings.geminiModel.trim().ifEmpty { "gemini-3.5-flash-lite" })
+            .putString(KEY_GROQ_KEY, settings.groqApiKey.trim())
+            .putString(KEY_GROQ_MODEL, settings.groqModel.trim().ifEmpty { "llama-3.3-70b-versatile" })
+            .putString(KEY_OR_KEY, settings.openRouterApiKey.trim())
+            .putString(KEY_OR_MODEL, settings.openRouterModel.trim().ifEmpty { "mistralai/mistral-small-3.1-24b-instruct:free" })
+            .putString(KEY_MISTRAL_KEY, settings.mistralApiKey.trim())
+            .putString(KEY_MISTRAL_MODEL, settings.mistralModel.trim().ifEmpty { "mistral-small-latest" })
             .putString(KEY_PERSONALITY, settings.personality.name)
             .putString(KEY_CUSTOM_INSTRUCTIONS, settings.customInstructions)
             .putBoolean(KEY_VOICE_AUTO_SEND, settings.voiceAutoSend)
+            .putBoolean(KEY_USE_WHISPER, settings.useWhisperVoice)
+            .putBoolean(KEY_STREAM_REPLIES, settings.streamReplies)
             .putString(KEY_ENERGY_MODE, settings.energyMode.name)
             .putBoolean(KEY_CHECKINS_ENABLED, settings.checkInsEnabled)
             .putString(KEY_CHECKIN_TIMES, settings.checkInTimes.joinToString(","))
@@ -58,11 +99,55 @@ class PrefsStore(context: Context) {
             .putInt(KEY_DEEP_WARMUP_MINS, settings.deepWarmupMinutes)
             .putBoolean(KEY_DEEP_HALFWAY, settings.deepHalfwayCheckInEnabled)
             .putInt(KEY_SPARK_MINS, settings.defaultSparkMinutes)
+            .putString(KEY_AGGRESSIVE_LEVEL, settings.aggressiveLevel.name)
+            .putInt(KEY_AGGRESSIVE_INTERVAL, settings.aggressiveIntervalMinutes)
+            .putBoolean(KEY_CONSEQUENCE_ENABLED, settings.consequenceMotivationEnabled)
             .putBoolean(KEY_RESURFACE_ENABLED, settings.weeklyResurfaceEnabled)
-            .putInt(KEY_RESURFACE_DAY, settings.weeklyResurfaceDayOfWeek)
+            .putString(KEY_RESURFACE_DAYS, settings.resurfaceDaysOfWeek.sorted().joinToString(","))
             .putString(KEY_RESURFACE_TIME, settings.weeklyResurfaceTime)
+            .putInt(KEY_RESURFACE_COUNT, settings.resurfaceCount)
+            .putString(KEY_RESURFACE_SOURCE, settings.resurfaceSource.name)
+            .putInt(KEY_RESURFACE_MIN_AGE, settings.resurfaceMinAgeDays)
             .putBoolean(KEY_OFFLINE_ONLY, settings.offlineFallbackOnly)
             .apply()
+    }
+
+    fun loadPatternProfile(): UserPatternProfile {
+        val rawHours = prefs.getString(KEY_PATTERN_HOURS, "") ?: ""
+        val hourMap = rawHours.split(",")
+            .mapNotNull { entry ->
+                val parts = entry.split(":")
+                if (parts.size == 2) {
+                    val h = parts[0].toIntOrNull()
+                    val c = parts[1].toIntOrNull()
+                    if (h != null && c != null && h in 0..23) h to c else null
+                } else null
+            }.toMap()
+        return UserPatternProfile(
+            learnedSummary = prefs.getString(KEY_PATTERN_SUMMARY, "") ?: "",
+            totalCompleted = prefs.getInt(KEY_PATTERN_COMPLETED, 0),
+            totalSnoozed = prefs.getInt(KEY_PATTERN_SNOOZED, 0),
+            activeHourCounts = hourMap,
+            messagesSinceLastSynthesis = prefs.getInt(KEY_PATTERN_MSG_COUNT, 0)
+        )
+    }
+
+    fun savePatternProfile(profile: UserPatternProfile) {
+        val serializedHours = profile.activeHourCounts.entries
+            .joinToString(",") { "${it.key}:${it.value}" }
+        prefs.edit()
+            .putString(KEY_PATTERN_SUMMARY, profile.learnedSummary)
+            .putInt(KEY_PATTERN_COMPLETED, profile.totalCompleted)
+            .putInt(KEY_PATTERN_SNOOZED, profile.totalSnoozed)
+            .putString(KEY_PATTERN_HOURS, serializedHours)
+            .putInt(KEY_PATTERN_MSG_COUNT, profile.messagesSinceLastSynthesis)
+            .apply()
+    }
+
+    fun getCurrentThreadId(): Long = prefs.getLong(KEY_ACTIVE_THREAD_ID, 1L)
+
+    fun setCurrentThreadId(id: Long) {
+        prefs.edit().putLong(KEY_ACTIVE_THREAD_ID, id).apply()
     }
 
     fun saveActiveTimer(state: ActiveTimerState) {
@@ -108,11 +193,21 @@ class PrefsStore(context: Context) {
 
     companion object {
         private const val KEY_BOT_NAME = "bot_name"
+        private const val KEY_PRIMARY_PROVIDER = "primary_provider"
+        private const val KEY_AUTO_SWITCH = "auto_switch_providers"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
+        private const val KEY_GROQ_KEY = "groq_api_key"
+        private const val KEY_GROQ_MODEL = "groq_model"
+        private const val KEY_OR_KEY = "openrouter_api_key"
+        private const val KEY_OR_MODEL = "openrouter_model"
+        private const val KEY_MISTRAL_KEY = "mistral_api_key"
+        private const val KEY_MISTRAL_MODEL = "mistral_model"
         private const val KEY_PERSONALITY = "bot_personality"
         private const val KEY_CUSTOM_INSTRUCTIONS = "custom_instructions"
         private const val KEY_VOICE_AUTO_SEND = "voice_auto_send"
+        private const val KEY_USE_WHISPER = "use_whisper_voice"
+        private const val KEY_STREAM_REPLIES = "stream_replies"
         private const val KEY_ENERGY_MODE = "energy_mode"
         private const val KEY_CHECKINS_ENABLED = "checkins_enabled"
         private const val KEY_CHECKIN_TIMES = "checkin_times"
@@ -122,10 +217,24 @@ class PrefsStore(context: Context) {
         private const val KEY_DEEP_WARMUP_MINS = "deep_warmup_mins"
         private const val KEY_DEEP_HALFWAY = "deep_halfway"
         private const val KEY_SPARK_MINS = "spark_mins"
+        private const val KEY_AGGRESSIVE_LEVEL = "aggressive_level"
+        private const val KEY_AGGRESSIVE_INTERVAL = "aggressive_interval"
+        private const val KEY_CONSEQUENCE_ENABLED = "consequence_enabled"
         private const val KEY_RESURFACE_ENABLED = "resurface_enabled"
         private const val KEY_RESURFACE_DAY = "resurface_day"
+        private const val KEY_RESURFACE_DAYS = "resurface_days"
         private const val KEY_RESURFACE_TIME = "resurface_time"
+        private const val KEY_RESURFACE_COUNT = "resurface_count"
+        private const val KEY_RESURFACE_SOURCE = "resurface_source"
+        private const val KEY_RESURFACE_MIN_AGE = "resurface_min_age"
         private const val KEY_OFFLINE_ONLY = "offline_only"
+
+        private const val KEY_PATTERN_SUMMARY = "pattern_summary"
+        private const val KEY_PATTERN_COMPLETED = "pattern_completed"
+        private const val KEY_PATTERN_SNOOZED = "pattern_snoozed"
+        private const val KEY_PATTERN_HOURS = "pattern_hours"
+        private const val KEY_PATTERN_MSG_COUNT = "pattern_msg_count"
+        private const val KEY_ACTIVE_THREAD_ID = "active_thread_id"
 
         private const val KEY_TIMER_RUNNING = "timer_running"
         private const val KEY_TIMER_TASK_ID = "timer_task_id"

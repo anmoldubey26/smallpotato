@@ -26,9 +26,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
@@ -45,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
@@ -75,6 +79,7 @@ private enum class TaskTab(val label: String) {
     SPARKS("10m Sparks"),
     TIMED("Timed"),
     DEEP("Deep"),
+    ALARMS("Alarms"),
     VAULT("Idea Vault"),
     DONE("Done")
 }
@@ -83,17 +88,22 @@ private enum class TaskTab(val label: String) {
 fun TasksScreen(
     tasks: List<TaskItem>,
     memories: List<MemoryItem>,
+    alarms: List<LoudAlarmItem>,
     settings: AppSettings,
     onStartTimer: (TaskItem) -> Unit,
     onMarkDone: (Long) -> Unit,
     onDropTask: (Long) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onToggleCritical: (Long) -> Unit,
     onReschedule: (Long, Long?) -> Unit,
     onConvertToSpark: (Long) -> Unit,
     onQuickAddOffline: (String, TaskBucket, String, Int) -> Unit,
     onAddMemory: (String, String) -> Unit,
-    onDeleteMemory: (Long) -> Unit
+    onDeleteMemory: (Long) -> Unit,
+    onAddManualAlarm: (String, Long, Boolean) -> Unit,
+    onToggleAlarm: (Long, Boolean) -> Unit,
+    onDeleteAlarm: (Long) -> Unit
 ) {
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotion()
@@ -102,6 +112,7 @@ fun TasksScreen(
     var pickedSpark by remember { mutableStateOf<TaskItem?>(null) }
     var showAddTaskDialog by remember { mutableStateOf(false) }
     var showAddMemoryDialog by remember { mutableStateOf(false) }
+    var showAddAlarmDialog by remember { mutableStateOf(false) }
 
     val categories = remember(tasks) {
         listOf("All") + tasks.map { it.category }.distinct().sorted()
@@ -110,7 +121,7 @@ fun TasksScreen(
     val filteredTasks = remember(tasks, selectedTab, selectedCategory) {
         tasks.filter { task ->
             val tabMatch = when (selectedTab) {
-                TaskTab.MEMORIES -> false
+                TaskTab.MEMORIES, TaskTab.ALARMS -> false
                 TaskTab.TIMED -> task.status == TaskStatus.ACTIVE && task.remindAtMillis != null
                 TaskTab.SPARKS -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.MICRO_SPARK
                 TaskTab.DEEP -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.DEEP_TASK
@@ -134,10 +145,10 @@ fun TasksScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    if (selectedTab == TaskTab.MEMORIES) {
-                        showAddMemoryDialog = true
-                    } else {
-                        showAddTaskDialog = true
+                    when (selectedTab) {
+                        TaskTab.MEMORIES -> showAddMemoryDialog = true
+                        TaskTab.ALARMS -> showAddAlarmDialog = true
+                        else -> showAddTaskDialog = true
                     }
                 }
             ) {
@@ -152,7 +163,7 @@ fun TasksScreen(
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text(
-                    text = "💭 Memory & Sparks",
+                    text = "💭 Memory, Sparks & Alarms",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -219,12 +230,12 @@ fun TasksScreen(
                             } else {
                                 Column {
                                     Text(
-                                        text = "${memories.size} memories • No 10m sparks saved yet",
+                                        text = "${memories.size} memories • ${alarms.count { it.enabled }} active alarms",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Just chat with ${settings.botName} naturally—it remembers your thoughts automatically.",
+                                        text = "Just chat with ${settings.botName} naturally or snap a notebook photo.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
@@ -250,7 +261,7 @@ fun TasksScreen(
                 }
             }
 
-            if (selectedTab != TaskTab.MEMORIES && categories.size > 2) {
+            if (selectedTab != TaskTab.MEMORIES && selectedTab != TaskTab.ALARMS && categories.size > 2) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -273,64 +284,89 @@ fun TasksScreen(
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 84.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (selectedTab == TaskTab.MEMORIES) {
-                    if (memories.isEmpty()) {
-                        item {
-                            Text(
-                                text = "No saved memories yet! Mention feelings, random observations, or things you notice in Chat and Small Potato will remember them here.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    } else {
-                        items(memories, key = { it.id }) { mem ->
-                            MemoryCard(
-                                memory = mem,
-                                onDelete = { onDeleteMemory(mem.id) }
-                            )
-                        }
-                    }
-                } else if (filteredTasks.isEmpty()) {
-                    item {
-                        Text(
-                            text = "Nothing here yet — and that's totally fine.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                } else {
-                    items(filteredTasks, key = { it.id }) { task ->
-                        TaskCard(
-                            task = task,
-                            onStartTimer = { onStartTimer(task) },
-                            onMarkDone = { onMarkDone(task.id) },
-                            onDrop = { onDropTask(task.id) },
-                            onReopen = { onReopenTask(task.id) },
-                            onDelete = { onDeleteTask(task.id) },
-                            onMakeSpark = { onConvertToSpark(task.id) },
-                            onPickTime = {
-                                val cal = Calendar.getInstance()
-                                TimePickerDialog(
-                                    context,
-                                    { _, hour, minute ->
-                                        val target = Calendar.getInstance().apply {
-                                            set(Calendar.HOUR_OF_DAY, hour)
-                                            set(Calendar.MINUTE, minute)
-                                            set(Calendar.SECOND, 0)
-                                        }
-                                        if (target.timeInMillis <= System.currentTimeMillis()) {
-                                            target.add(Calendar.DAY_OF_YEAR, 1)
-                                        }
-                                        onReschedule(task.id, target.timeInMillis)
-                                    },
-                                    cal.get(Calendar.HOUR_OF_DAY),
-                                    cal.get(Calendar.MINUTE),
-                                    false
-                                ).show()
+                when (selectedTab) {
+                    TaskTab.MEMORIES -> {
+                        if (memories.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "No saved memories yet! Mention feelings, random observations, or things you notice in Chat and Small Potato will remember them here.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
                             }
-                        )
+                        } else {
+                            items(memories, key = { it.id }) { mem ->
+                                MemoryCard(memory = mem, onDelete = { onDeleteMemory(mem.id) })
+                            }
+                        }
+                    }
+
+                    TaskTab.ALARMS -> {
+                        if (alarms.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "No loud alarms set yet! Tell the chatbot \"ring an alarm in 10 mins\" or \"set an alarm for 11:00 PM\", or tap + below.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        } else {
+                            items(alarms, key = { it.id }) { alarm ->
+                                LoudAlarmCard(
+                                    alarm = alarm,
+                                    onToggle = { enabled -> onToggleAlarm(alarm.id, enabled) },
+                                    onDelete = { onDeleteAlarm(alarm.id) }
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        if (filteredTasks.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "Nothing here yet — and that's totally fine.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        } else {
+                            items(filteredTasks, key = { it.id }) { task ->
+                                TaskCard(
+                                    task = task,
+                                    onStartTimer = { onStartTimer(task) },
+                                    onMarkDone = { onMarkDone(task.id) },
+                                    onDrop = { onDropTask(task.id) },
+                                    onReopen = { onReopenTask(task.id) },
+                                    onDelete = { onDeleteTask(task.id) },
+                                    onToggleCritical = { onToggleCritical(task.id) },
+                                    onMakeSpark = { onConvertToSpark(task.id) },
+                                    onPickTime = {
+                                        val cal = Calendar.getInstance()
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, minute ->
+                                                val target = Calendar.getInstance().apply {
+                                                    set(Calendar.HOUR_OF_DAY, hour)
+                                                    set(Calendar.MINUTE, minute)
+                                                    set(Calendar.SECOND, 0)
+                                                }
+                                                if (target.timeInMillis <= System.currentTimeMillis()) {
+                                                    target.add(Calendar.DAY_OF_YEAR, 1)
+                                                }
+                                                onReschedule(task.id, target.timeInMillis)
+                                            },
+                                            cal.get(Calendar.HOUR_OF_DAY),
+                                            cal.get(Calendar.MINUTE),
+                                            false
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -362,6 +398,113 @@ fun TasksScreen(
             }
         )
     }
+
+    if (showAddAlarmDialog) {
+        AddAlarmDialog(
+            onDismiss = { showAddAlarmDialog = false },
+            onConfirm = { label, millis, daily ->
+                onAddManualAlarm(label, millis, daily)
+                showAddAlarmDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun LoudAlarmCard(
+    alarm: LoudAlarmItem,
+    onToggle: (Boolean) -> Unit,
+    onDelete: () -> Unit
+) {
+    val fmt = remember { SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()) }
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(alarm.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = fmt.format(Date(alarm.triggerAtMillis)) + if (alarm.repeatDaily) " • 🔁 Daily" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = alarm.enabled, onCheckedChange = onToggle)
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Delete alarm")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddAlarmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, Long, Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    var label by remember { mutableStateOf("Small Potato Alarm") }
+    var repeatDaily by remember { mutableStateOf(false) }
+    var chosenMillis by remember { mutableStateOf(System.currentTimeMillis() + 10 * 60_000L) }
+    val fmt = remember { SimpleDateFormat("EEE h:mm a", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("⏰ Set Loud Alarm") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Alarm label") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        val cal = Calendar.getInstance()
+                        TimePickerDialog(
+                            context,
+                            { _, h, m ->
+                                val t = Calendar.getInstance().apply {
+                                    set(Calendar.HOUR_OF_DAY, h)
+                                    set(Calendar.MINUTE, m)
+                                    set(Calendar.SECOND, 0)
+                                }
+                                if (t.timeInMillis <= System.currentTimeMillis()) t.add(Calendar.DAY_OF_YEAR, 1)
+                                chosenMillis = t.timeInMillis
+                            },
+                            cal.get(Calendar.HOUR_OF_DAY),
+                            cal.get(Calendar.MINUTE),
+                            false
+                        ).show()
+                    }
+                ) {
+                    Text("Time: ${fmt.format(Date(chosenMillis))}")
+                }
+                FilterChip(
+                    selected = repeatDaily,
+                    onClick = { repeatDaily = !repeatDaily },
+                    label = { Text("Repeat Daily") }
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(label, chosenMillis, repeatDaily) }) { Text("Set Alarm") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -382,10 +525,7 @@ private fun MemoryCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "💭 ${memory.content}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Text(text = "💭 ${memory.content}", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "${memory.tag} • ${fmt.format(Date(memory.createdAtMillis))}",
@@ -427,27 +567,16 @@ private fun AddMemoryDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     tags.forEach { t ->
-                        FilterChip(
-                            selected = tag == t,
-                            onClick = { tag = t },
-                            label = { Text(t) }
-                        )
+                        FilterChip(selected = tag == t, onClick = { tag = t }, label = { Text(t) })
                     }
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onConfirm(content, tag) },
-                enabled = content.isNotBlank()
-            ) {
-                Text("Remember")
-            }
+            Button(onClick = { onConfirm(content, tag) }, enabled = content.isNotBlank()) { Text("Remember") }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
 }
@@ -460,6 +589,7 @@ private fun TaskCard(
     onDrop: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
+    onToggleCritical: () -> Unit,
     onMakeSpark: () -> Unit,
     onPickTime: () -> Unit
 ) {
@@ -472,19 +602,17 @@ private fun TaskCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = task.title,
+                        text = (if (task.isCritical) "🔥 " else "") + task.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "${task.bucket.label} • ${task.category} • ${task.estimatedMinutes}m" +
-                            if (task.repeatDaily) " • 🔁 Daily" else "",
+                            (if (task.repeatDaily) " • 🔁 Daily" else "") +
+                            (if (task.isCritical) " • Must-Do" else ""),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -525,22 +653,33 @@ private fun TaskCard(
                 } else {
                     "⏰ ${fmt.format(Date(r))}"
                 }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
 
             if (task.status == TaskStatus.ACTIVE) {
                 Row(
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TextButton(onClick = onPickTime, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                         Icon(Icons.Rounded.Schedule, contentDescription = null, Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Set Time", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = onToggleCritical, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Icon(
+                            Icons.Rounded.LocalFireDepartment,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = if (task.isCritical) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (task.isCritical) "Must-Do ✓" else "Mark Must-Do",
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
                     if (task.bucket != TaskBucket.MICRO_SPARK) {
                         TextButton(onClick = onMakeSpark, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {

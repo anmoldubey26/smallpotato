@@ -1,13 +1,17 @@
-# 🥔 Small Potato
+# 🥔 Small Potato (v2.0)
 
-A chat-first, ADHD-friendly Android friend & memory companion built with Jetpack Compose, local SQLite, and Google's Gemini API.
+A chat-first, ADHD-friendly Android AI companion, memory vault, and accountability buddy built with Jetpack Compose, local SQLite, and multi-provider AI failover.
 
-## Core Experience
-- **Chat First (Like Texting a Supportive Friend):** Talk about your mood, motivation, mental health check-ins, creative ideas, random daily observations, or ask for suggestions—just like ChatGPT in friend mode.
-- **Long-Term Memory Vault:** Casually remembers observations, feelings, preferences, and ideas without turning every thought into a chore.
-- **WhatsApp-Style Friend Notifications + Direct Reply:** Scheduled check-ins, memory pop-ups, and reminders arrive as `MessagingStyle` friend messages (written by your AI personality and added straight into your chat history), complete with lock-screen inline **Reply**.
-- **Voice Typing & Switchable Personalities:** Built-in Android mic button, 5 switchable personalities, custom nickname, and Custom Instructions in Settings.
-- **Only-10-Minutes Contract Timer & Home Screen Widget:** Optional gentle 10-minute timer and a home screen widget for instant chatting, voice notes, or 1-tap 10-minute starts.
+## What's New in v2.0
+- **ChatGPT / Gemini-Style Free Chat + Full App Control:** Natural multi-turn conversation with live SSE streaming, switchable chat threads and modes (**Companion**, **Free Chat**, **Planning**, **Mental Check**, **Goggins Lockdown**), plus direct voice/chat control over timers, alarms, energy mode, personalities, and aggressive reminders.
+- **6 Personalities Including David Goggins Mode:** Switch between **Warm Friend**, **Chill Potato**, **Gentle Coach**, **Playful Gremlin**, **David Goggins Mode** (strict, no-excuses accountability), and **Custom**.
+- **Consequence-Based Motivation & Aggressive Reminders:** Optional consequence nudges ("what happens if you skip right now + one 2-minute step") and an **Aggressive Reminders** setting (**Off**, **Critical Only**, **All Active**) that keeps checking in with **Done ✓** / **Doing it now** lock-screen buttons until confirmed done.
+- **Loud Ringing Alarms:** Dedicated alarm clock scheduler (`"ring an alarm in 10 minutes"` or `"set an alarm for 11:00 PM"`) with full-screen Snooze / Dismiss alerts.
+- **Multi-Provider Free AI Failover:** Configure free keys across **Google Gemini**, **Groq** (`Llama 3.3 70B`, `GPT-OSS 120B/20B`, `Qwen 3.8 27B` Vision, `Whisper`), **OpenRouter (`:free`)**, and **Mistral**. If one model hits quota (`429`), Small Potato automatically switches to the next available model or provider.
+- **Upgraded Voice Typing & Notebook OCR:** Record voice naturally (including pauses) via **Groq Whisper** (`whisper-large-v3-turbo`) with instant Android native speech fallback, or snap/pick a photo of handwritten notebook notes to extract tasks and memories via AI Vision.
+- **Customizable Forgotten Idea Check-In:** Pick any **1–7 days** of the week, check-in time, item count, and source filter.
+- **Adaptive Pattern Learning & JSON Backup:** Tracks peak focus hours and completions locally to adapt tone and timing, plus full **Export / Import Backup (`.json`)** in Settings.
+- **Release Optimization:** Paginated SQLite message loading, isolated chat composer state, R8 code/resource shrinking, and signed Release APK builds.
 
 ## Building the APK via GitHub Actions
-Push this repository to GitHub (`main` branch), open the **Actions** tab, wait ~3 minutes for **Build Small Potato APK** to finish, and download **`small-potato-debug-apk`** to install on your Android phone.
+Push this repository to GitHub (`main` branch), open the **Actions** tab, wait ~3–5 minutes for **Build Small Potato APK** to finish, and download **`small-potato-release-apk`** (`app-release.apk`) to install on your Android phone.

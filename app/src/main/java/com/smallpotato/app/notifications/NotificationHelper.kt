@@ -2,6 +2,7 @@ package com.smallpotato.app.notifications
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -26,11 +27,13 @@ object NotificationHelper {
     const val CHANNEL_DEEP = "sp_deep"
     const val CHANNEL_TIMER_ONGOING = "sp_timer_ongoing"
     const val CHANNEL_TIMER_DONE = "sp_timer_done"
+    const val CHANNEL_ALARM = "sp_alarm"
 
     const val NOTIF_ID_CHAT_PING = 1001
     const val NOTIF_ID_RESURFACE = 1002
     const val NOTIF_ID_TIMER_ONGOING = 2001
     const val NOTIF_ID_TIMER_DONE = 2002
+    const val NOTIF_ID_ALARM_RINGING = 2003
 
     const val KEY_DIRECT_REPLY = "sp_direct_reply_text"
 
@@ -49,10 +52,10 @@ object NotificationHelper {
 
         val deep = NotificationChannel(
             CHANNEL_DEEP,
-            "Timed Reminders",
+            "Timed & Aggressive Reminders",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Scheduled reminders you asked for"
+            description = "Scheduled reminders and aggressive confirmation alerts"
             enableVibration(true)
         }
 
@@ -65,7 +68,7 @@ object NotificationHelper {
             setSound(null, null)
         }
 
-        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val notifSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val timerDone = NotificationChannel(
             CHANNEL_TIMER_DONE,
             "Timer Finished Chime",
@@ -74,7 +77,7 @@ object NotificationHelper {
             description = "Chimes when your 10-minute contract finishes"
             enableVibration(true)
             setSound(
-                alarmSound,
+                notifSound,
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -82,7 +85,24 @@ object NotificationHelper {
             )
         }
 
-        nm.createNotificationChannels(listOf(sparks, deep, timerOngoing, timerDone))
+        val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val alarm = NotificationChannel(
+            CHANNEL_ALARM,
+            "Loud Ringing Alarms",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Full alarms scheduled via chat or alarm controls"
+            enableVibration(true)
+            setSound(
+                alarmSound,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+        }
+
+        nm.createNotificationChannels(listOf(sparks, deep, timerOngoing, timerDone, alarm))
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -96,10 +116,6 @@ object NotificationHelper {
         }
     }
 
-    /**
-     * Shows a WhatsApp-style friend message notification with inline Direct Reply (`RemoteInput`),
-     * plus optional quick 10m start / swap actions when a spark/task is involved.
-     */
     @SuppressLint("MissingPermission")
     fun showFriendChatNotification(
         context: Context,
@@ -109,6 +125,7 @@ object NotificationHelper {
         channelId: String = CHANNEL_SPARKS,
         suggestedTask: TaskItem? = null,
         includeSwapAction: Boolean = false,
+        includeAggressiveConfirmActions: Boolean = false,
         userPreviousReply: String? = null
     ) {
         if (!hasNotificationPermission(context)) return
@@ -147,20 +164,45 @@ object NotificationHelper {
             .addAction(replyAction)
 
         if (suggestedTask != null && suggestedTask.id > 0L) {
-            val mins = if (suggestedTask.estimatedMinutes in 1..20) suggestedTask.estimatedMinutes else 10
-            builder.addAction(
-                0,
-                "Start ${mins}m",
-                actionPendingIntent(
-                    context = context,
-                    reqCode = notifId * 10 + 1,
-                    action = NotificationActionReceiver.ACTION_START_TIMER,
-                    taskId = suggestedTask.id,
-                    notifId = notifId,
-                    extraTitle = suggestedTask.title,
-                    extraMinutes = mins
+            if (includeAggressiveConfirmActions) {
+                builder.addAction(
+                    0,
+                    "Done ✓",
+                    actionPendingIntent(
+                        context = context,
+                        reqCode = notifId * 10 + 3,
+                        action = NotificationActionReceiver.ACTION_MARK_DONE,
+                        taskId = suggestedTask.id,
+                        notifId = notifId
+                    )
                 )
-            )
+                builder.addAction(
+                    0,
+                    "Doing it now",
+                    actionPendingIntent(
+                        context = context,
+                        reqCode = notifId * 10 + 4,
+                        action = NotificationActionReceiver.ACTION_DOING_NOW,
+                        taskId = suggestedTask.id,
+                        notifId = notifId
+                    )
+                )
+            } else {
+                val mins = if (suggestedTask.estimatedMinutes in 1..20) suggestedTask.estimatedMinutes else 10
+                builder.addAction(
+                    0,
+                    "Start ${mins}m",
+                    actionPendingIntent(
+                        context = context,
+                        reqCode = notifId * 10 + 1,
+                        action = NotificationActionReceiver.ACTION_START_TIMER,
+                        taskId = suggestedTask.id,
+                        notifId = notifId,
+                        extraTitle = suggestedTask.title,
+                        extraMinutes = mins
+                    )
+                )
+            }
         }
 
         if (includeSwapAction) {
@@ -193,7 +235,7 @@ object NotificationHelper {
 
         val mePerson = Person.Builder().setName("You").setKey("me").build()
         val botPerson = Person.Builder().setName(botName.ifBlank { "Small Potato" }).setKey("bot").build()
-        val text = "${minutes} mins done on \"$title\"! 🎉 You're officially allowed to stop guilt-free, or keep going if you're enjoying it."
+        val text = "${minutes} mins done on \"$title\"! 🎉 Stop guilt-free, or keep going if you're enjoying it."
 
         val style = NotificationCompat.MessagingStyle(mePerson)
             .addMessage(text, System.currentTimeMillis(), botPerson)
@@ -234,6 +276,50 @@ object NotificationHelper {
         )
 
         NotificationManagerCompat.from(context).notify(NOTIF_ID_TIMER_DONE, builder.build())
+    }
+
+    fun buildAlarmRingingNotification(context: Context, alarmId: Long, label: String): Notification {
+        ensureChannels(context)
+        val fullScreenIntent = Intent(context, AlarmRingActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(AlarmRingService.EXTRA_ALARM_ID, alarmId)
+            putExtra(AlarmRingService.EXTRA_LABEL, label)
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            context,
+            9001,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ALARM)
+            .setSmallIcon(R.drawable.ic_notification_potato)
+            .setContentTitle("⏰ Alarm: $label")
+            .setContentText("Tap Dismiss or Snooze 5 mins")
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOngoing(true)
+            .setFullScreenIntent(fullScreenPi, true)
+            .setContentIntent(fullScreenPi)
+            .addAction(
+                0,
+                "Dismiss",
+                actionPendingIntent(context, 901, NotificationActionReceiver.ACTION_DISMISS_ALARM, alarmId, NOTIF_ID_ALARM_RINGING)
+            )
+            .addAction(
+                0,
+                "Snooze 5m",
+                actionPendingIntent(context, 902, NotificationActionReceiver.ACTION_SNOOZE_ALARM_5M, alarmId, NOTIF_ID_ALARM_RINGING, extraTitle = label)
+            )
+            .build()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showFallbackAlarmNotification(context: Context, alarmId: Long, label: String) {
+        if (!hasNotificationPermission(context)) return
+        NotificationManagerCompat.from(context).notify(
+            NOTIF_ID_ALARM_RINGING,
+            buildAlarmRingingNotification(context, alarmId, label)
+        )
     }
 
     fun openAppIntent(context: Context, openMode: String): PendingIntent {

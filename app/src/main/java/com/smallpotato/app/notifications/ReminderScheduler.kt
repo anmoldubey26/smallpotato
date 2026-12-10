@@ -8,6 +8,7 @@ import android.os.Build
 import com.smallpotato.app.data.PrefsStore
 import com.smallpotato.app.data.SmallPotatoDb
 import com.smallpotato.app.model.AppSettings
+import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
@@ -19,8 +20,10 @@ object ReminderScheduler {
     private const val REQ_WARMUP_BASE = 200_000
     private const val REQ_HALFWAY_BASE = 300_000
     private const val REQ_CHECKIN_BASE = 400_000
-    private const val REQ_RESURFACE = 500_000
+    private const val REQ_RESURFACE_BASE = 500_000
     private const val REQ_TIMER_BACKUP = 600_000
+    private const val REQ_LOUD_ALARM_BASE = 700_000
+    private const val REQ_AGGRESSIVE_BASE = 800_000
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -34,6 +37,9 @@ object ReminderScheduler {
         db.getActiveTasks().forEach { task ->
             scheduleTaskReminders(context, task, settings)
         }
+        db.getAllAlarms().filter { it.enabled }.forEach { alarm ->
+            scheduleLoudAlarm(context, alarm)
+        }
         reschedulePeriodicAlarms(context)
     }
 
@@ -41,11 +47,9 @@ object ReminderScheduler {
         val settings = PrefsStore(context).loadSettings()
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-        // Cancel up to 10 previous check-in slots first
         for (i in 0 until 10) {
             cancelPending(am, buildCheckInPendingIntent(context, i))
         }
-
         if (settings.checkInsEnabled) {
             settings.checkInTimes.take(10).forEachIndexed { idx, hhmm ->
                 val triggerAt = nextOccurrenceOfTime(hhmm)
@@ -55,14 +59,18 @@ object ReminderScheduler {
             }
         }
 
-        cancelPending(am, buildResurfacePendingIntent(context))
+        // Cancel all 7 possible day-of-week resurface slots, then schedule selected days (1..7 days!)
+        for (day in Calendar.SUNDAY..Calendar.SATURDAY) {
+            cancelPending(am, buildResurfacePendingIntent(context, day))
+        }
         if (settings.weeklyResurfaceEnabled) {
-            val triggerAt = nextWeeklyOccurrence(
-                settings.weeklyResurfaceDayOfWeek,
-                settings.weeklyResurfaceTime
-            )
-            if (triggerAt != null) {
-                setSafeAlarm(am, context, triggerAt, buildResurfacePendingIntent(context))
+            settings.resurfaceDaysOfWeek.forEach { day ->
+                if (day in Calendar.SUNDAY..Calendar.SATURDAY) {
+                    val triggerAt = nextWeeklyOccurrence(day, settings.weeklyResurfaceTime)
+                    if (triggerAt != null) {
+                        setSafeAlarm(am, context, triggerAt, buildResurfacePendingIntent(context, day))
+                    }
+                }
             }
         }
     }
@@ -85,7 +93,6 @@ object ReminderScheduler {
 
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-        // Main reminder
         val mainAt = remindAt.coerceAtLeast(now + 2_000L)
         setSafeAlarm(
             am,
@@ -94,7 +101,6 @@ object ReminderScheduler {
             buildTaskPendingIntent(context, task.id, AlarmReceiver.PHASE_MAIN, REQ_TASK_BASE)
         )
 
-        // Deep Task: 15-min warm-up + optional halfway check-in
         if (task.bucket == TaskBucket.DEEP_TASK) {
             if (settings.deepWarmupMinutes > 0 && !task.deepWarmupSent) {
                 val warmupAt = remindAt - settings.deepWarmupMinutes * 60_000L
@@ -126,6 +132,53 @@ object ReminderScheduler {
         cancelPending(am, buildTaskPendingIntent(context, taskId, AlarmReceiver.PHASE_MAIN, REQ_TASK_BASE))
         cancelPending(am, buildTaskPendingIntent(context, taskId, AlarmReceiver.PHASE_WARMUP, REQ_WARMUP_BASE))
         cancelPending(am, buildTaskPendingIntent(context, taskId, AlarmReceiver.PHASE_HALFWAY, REQ_HALFWAY_BASE))
+        cancelAggressiveFollowup(context, taskId)
+    }
+
+    fun scheduleAggressiveFollowup(context: Context, taskId: Long, delayMinutes: Int) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = System.currentTimeMillis() + delayMinutes.coerceIn(5, 120) * 60_000L
+        setSafeAlarm(am, context, triggerAt, buildAggressivePendingIntent(context, taskId))
+    }
+
+    fun cancelAggressiveFollowup(context: Context, taskId: Long) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        cancelPending(am, buildAggressivePendingIntent(context, taskId))
+    }
+
+    fun scheduleLoudAlarm(context: Context, alarm: LoudAlarmItem) {
+        cancelLoudAlarm(context, alarm.id)
+        if (!alarm.enabled) return
+        var triggerAt = alarm.triggerAtMillis
+        val now = System.currentTimeMillis()
+        if (alarm.repeatDaily && triggerAt <= now + 2_000L) {
+            val cal = Calendar.getInstance().apply { timeInMillis = triggerAt }
+            var guard = 0
+            while (cal.timeInMillis <= now + 2_000L && guard < 30) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                guard++
+            }
+            triggerAt = cal.timeInMillis
+        }
+        if (triggerAt <= now - 30_000L) return
+
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = buildLoudAlarmPendingIntent(context, alarm.id, alarm.label)
+        val safeTrigger = triggerAt.coerceAtLeast(now + 2_000L)
+        try {
+            if (canScheduleExactAlarms(context)) {
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(safeTrigger, pi), pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pi)
+            }
+        } catch (_: SecurityException) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pi)
+        }
+    }
+
+    fun cancelLoudAlarm(context: Context, alarmId: Long) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        cancelPending(am, buildLoudAlarmPendingIntent(context, alarmId, ""))
     }
 
     fun scheduleTimerBackup(context: Context, endTimeMillis: Long, taskId: Long?, title: String, minutes: Int) {
@@ -170,17 +223,11 @@ object ReminderScheduler {
         return if (startMin < endMin) {
             nowMin in startMin until endMin
         } else {
-            // Spans midnight (e.g. 23:00 to 07:30)
             nowMin >= startMin || nowMin < endMin
         }
     }
 
-    private fun setSafeAlarm(
-        am: AlarmManager,
-        context: Context,
-        triggerAtMillis: Long,
-        pi: PendingIntent
-    ) {
+    private fun setSafeAlarm(am: AlarmManager, context: Context, triggerAtMillis: Long, pi: PendingIntent) {
         try {
             if (canScheduleExactAlarms(context)) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
@@ -199,24 +246,33 @@ object ReminderScheduler {
         }
     }
 
-    private fun buildTaskPendingIntent(
-        context: Context,
-        taskId: Long,
-        phase: String,
-        baseReq: Int
-    ): PendingIntent {
+    private fun buildTaskPendingIntent(context: Context, taskId: Long, phase: String, baseReq: Int): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = AlarmReceiver.ACTION_TASK_REMINDER
             putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId)
             putExtra(AlarmReceiver.EXTRA_PHASE, phase)
         }
         val reqCode = baseReq + (taskId % 50_000L).toInt()
-        return PendingIntent.getBroadcast(
-            context,
-            reqCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        return PendingIntent.getBroadcast(context, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun buildAggressivePendingIntent(context: Context, taskId: Long): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_AGGRESSIVE_FOLLOWUP
+            putExtra(AlarmReceiver.EXTRA_TASK_ID, taskId)
+        }
+        val reqCode = REQ_AGGRESSIVE_BASE + (taskId % 50_000L).toInt()
+        return PendingIntent.getBroadcast(context, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun buildLoudAlarmPendingIntent(context: Context, alarmId: Long, label: String): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_LOUD_ALARM
+            putExtra(AlarmReceiver.EXTRA_ALARM_ID, alarmId)
+            putExtra(AlarmReceiver.EXTRA_TIMER_TITLE, label)
+        }
+        val reqCode = REQ_LOUD_ALARM_BASE + (alarmId % 50_000L).toInt()
+        return PendingIntent.getBroadcast(context, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun buildCheckInPendingIntent(context: Context, slotIndex: Int): PendingIntent {
@@ -224,24 +280,15 @@ object ReminderScheduler {
             action = AlarmReceiver.ACTION_CHECKIN
             putExtra(AlarmReceiver.EXTRA_SLOT_INDEX, slotIndex)
         }
-        return PendingIntent.getBroadcast(
-            context,
-            REQ_CHECKIN_BASE + slotIndex,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        return PendingIntent.getBroadcast(context, REQ_CHECKIN_BASE + slotIndex, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun buildResurfacePendingIntent(context: Context): PendingIntent {
+    private fun buildResurfacePendingIntent(context: Context, dayOfWeek: Int): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             action = AlarmReceiver.ACTION_RESURFACE
+            putExtra(AlarmReceiver.EXTRA_SLOT_INDEX, dayOfWeek)
         }
-        return PendingIntent.getBroadcast(
-            context,
-            REQ_RESURFACE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        return PendingIntent.getBroadcast(context, REQ_RESURFACE_BASE + dayOfWeek, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun nextOccurrenceOfTime(hhmm: String): Long? {

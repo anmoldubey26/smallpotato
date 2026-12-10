@@ -1,21 +1,29 @@
 package com.smallpotato.app.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.smallpotato.app.ai.GeminiBrain
+import com.smallpotato.app.ai.AiRouter
+import com.smallpotato.app.ai.ImageCompressor
 import com.smallpotato.app.ai.LocalParser
+import com.smallpotato.app.ai.OpenAiCompatClient
 import com.smallpotato.app.data.AppRepository
+import com.smallpotato.app.data.BackupManager
 import com.smallpotato.app.model.ActiveTimerState
+import com.smallpotato.app.model.AiProvider
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
+import com.smallpotato.app.model.ChatMode
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.MemoryItem
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
 import com.smallpotato.app.notifications.NotificationHelper
+import com.smallpotato.app.notifications.ReminderScheduler
 import com.smallpotato.app.notifications.TimerForegroundService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -24,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class TimerCompletedPrompt(
     val taskId: Long?,
@@ -36,14 +45,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = AppRepository.get(application)
     private val appContext get() = getApplication<Application>()
 
+    val threads = repo.threads
+    val currentThreadId = repo.currentThreadId
     val tasks: StateFlow<List<TaskItem>> = repo.tasks
     val memories: StateFlow<List<MemoryItem>> = repo.memories
+    val alarms: StateFlow<List<LoudAlarmItem>> = repo.alarms
     val messages = repo.messages
+    val hasOlderMessages = repo.hasOlderMessages
     val settings: StateFlow<AppSettings> = repo.settings
+    val patternProfile = repo.patternProfile
     val timerState: StateFlow<ActiveTimerState> = repo.timerState
 
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
+
+    private val _streamingReply = MutableStateFlow("")
+    val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
+
+    private val _isTranscribing = MutableStateFlow(false)
+    val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
 
     private val _remainingMillis = MutableStateFlow(0L)
     val remainingMillis: StateFlow<Long> = _remainingMillis.asStateFlow()
@@ -54,14 +74,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
-    private val _fetchedModels = MutableStateFlow<List<String>>(emptyList())
-    val fetchedModels: StateFlow<List<String>> = _fetchedModels.asStateFlow()
+    private val _fetchedModelsByProvider = MutableStateFlow<Map<AiProvider, List<String>>>(emptyMap())
+    val fetchedModelsByProvider: StateFlow<Map<AiProvider, List<String>>> = _fetchedModelsByProvider.asStateFlow()
 
-    private val _modelTestMessage = MutableStateFlow<String?>(null)
-    val modelTestMessage: StateFlow<String?> = _modelTestMessage.asStateFlow()
+    private val _providerTestMessages = MutableStateFlow<Map<AiProvider, String>>(emptyMap())
+    val providerTestMessages: StateFlow<Map<AiProvider, String>> = _providerTestMessages.asStateFlow()
 
-    private val _isTestingKey = MutableStateFlow(false)
-    val isTestingKey: StateFlow<Boolean> = _isTestingKey.asStateFlow()
+    private val _testingProvider = MutableStateFlow<AiProvider?>(null)
+    val testingProvider: StateFlow<AiProvider?> = _testingProvider.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -110,43 +130,167 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val text = rawText.trim()
         if (text.isEmpty() || _isThinking.value) return
 
-        repo.addMessage(Sender.USER, text)
+        val threadId = repo.currentThreadId.value
+        val threadMode = repo.db.getThreadById(threadId)?.mode ?: ChatMode.COMPANION
+
+        repo.recordUserActivityHour()
+        repo.addMessage(Sender.USER, text, threadId = threadId)
         _isThinking.value = true
+        _streamingReply.value = ""
 
         viewModelScope.launch {
             try {
                 val currentSettings = repo.settings.value
-                val activeTasks = repo.db.getActiveTasks()
-                val allMemories = repo.db.getAllMemories()
-                val recentMessages = repo.db.getMessages()
+                val pattern = repo.patternProfile.value
+                val activeTasks = withContext(Dispatchers.IO) { repo.db.getActiveTasks() }
+                val allMemories = withContext(Dispatchers.IO) { repo.db.getAllMemories() }
+                val recentMessages = withContext(Dispatchers.IO) { repo.db.getRecentMessages(threadId, 20) }
 
-                val result = GeminiBrain.processUserMessage(
+                val result = AiRouter.processUserMessageStreaming(
                     userText = text,
+                    chatMode = threadMode,
                     settings = currentSettings,
+                    patternProfile = pattern,
                     activeTasks = activeTasks,
                     memories = allMemories,
-                    recentMessages = recentMessages
+                    recentMessages = recentMessages,
+                    onPartialReply = { partial ->
+                        _streamingReply.value = partial
+                    }
                 )
 
-                repo.applyBrainResult(result)
+                _streamingReply.value = ""
+                repo.applyBrainResult(result, threadId)
 
-                result.startTimerTaskId?.let { id ->
-                    repo.db.getTaskById(id)?.let { t ->
-                        startTimer(t, t.title, t.estimatedMinutes)
+                // Periodically refresh learned user habit summary in background
+                if (repo.patternProfile.value.messagesSinceLastSynthesis >= 12) {
+                    launch(Dispatchers.IO) {
+                        val updatedSummary = AiRouter.synthesizeUserPatternSync(
+                            settings = repo.settings.value,
+                            currentProfile = repo.patternProfile.value,
+                            tasks = repo.db.getAllTasks(),
+                            memories = repo.db.getAllMemories(),
+                            recentMessages = repo.db.getRecentMessages(threadId, 20)
+                        )
+                        if (!updatedSummary.isNullOrBlank()) {
+                            repo.updateLearnedSummary(updatedSummary, resetCounter = true)
+                        }
                     }
                 }
             } finally {
+                _streamingReply.value = ""
                 _isThinking.value = false
             }
         }
     }
+
+    fun transcribeAudioFileAndHandle(audioFile: File, onDraftReady: (String) -> Unit) {
+        val groqKey = repo.settings.value.groqApiKey.trim()
+        if (groqKey.isBlank()) {
+            audioFile.delete()
+            _statusBanner.value = "Add a free Groq key in Settings for Whisper voice—or turn Whisper off to use Android mic."
+            return
+        }
+        _isTranscribing.value = true
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    OpenAiCompatClient.transcribeAudioWithGroq(groqKey, audioFile)
+                } finally {
+                    audioFile.delete()
+                }
+            }
+            _isTranscribing.value = false
+            res.onSuccess { text ->
+                if (repo.settings.value.voiceAutoSend) {
+                    sendChatMessage(text)
+                } else {
+                    onDraftReady(text)
+                }
+            }.onFailure { err ->
+                _statusBanner.value = "Voice note error: ${err.message}"
+            }
+        }
+    }
+
+    fun scanNotebookPhoto(uri: Uri, hint: String = "") {
+        if (_isThinking.value) return
+        val threadId = repo.currentThreadId.value
+        _isThinking.value = true
+        _streamingReply.value = "Reading your handwritten notebook page..."
+        repo.addMessage(
+            Sender.USER,
+            if (hint.isBlank()) "📷 Uploaded a notebook photo" else "📷 Notebook photo: $hint",
+            threadId = threadId,
+            imageNote = "photo"
+        )
+
+        viewModelScope.launch {
+            try {
+                val compressed = withContext(Dispatchers.IO) {
+                    ImageCompressor.compressUriToBase64Jpeg(appContext, uri)
+                }
+                if (compressed.isFailure) {
+                    repo.addMessage(
+                        Sender.BOT,
+                        "Couldn't read that photo: ${compressed.exceptionOrNull()?.message ?: "unknown error"}",
+                        threadId = threadId
+                    )
+                    return@launch
+                }
+                val activeTasks = withContext(Dispatchers.IO) { repo.db.getActiveTasks() }
+                val res = AiRouter.analyzeNotebookPhoto(
+                    base64Jpeg = compressed.getOrThrow(),
+                    captionHint = hint,
+                    settings = repo.settings.value,
+                    activeTasks = activeTasks
+                )
+                repo.applyBrainResult(res, threadId)
+            } finally {
+                _streamingReply.value = ""
+                _isThinking.value = false
+            }
+        }
+    }
+
+    fun refreshPatternProfileNow() {
+        viewModelScope.launch {
+            _statusBanner.value = "Updating what I've learned about your habits..."
+            val summary = withContext(Dispatchers.IO) {
+                AiRouter.synthesizeUserPatternSync(
+                    settings = repo.settings.value,
+                    currentProfile = repo.patternProfile.value,
+                    tasks = repo.db.getAllTasks(),
+                    memories = repo.db.getAllMemories(),
+                    recentMessages = repo.db.getRecentMessages(repo.currentThreadId.value, 20)
+                )
+            }
+            if (!summary.isNullOrBlank()) {
+                repo.updateLearnedSummary(summary, resetCounter = true)
+                _statusBanner.value = "Updated your adaptive profile!"
+            } else {
+                _statusBanner.value = "Could not reach an online AI model right now."
+            }
+        }
+    }
+
+    fun selectThread(threadId: Long) = repo.selectThread(threadId)
+
+    fun createThread(mode: ChatMode) {
+        repo.createThread(mode.displayName, mode)
+    }
+
+    fun deleteThread(threadId: Long) = repo.deleteThread(threadId)
+
+    fun loadOlderMessages() = repo.loadOlderMessages()
 
     fun quickAddOffline(
         title: String,
         bucket: TaskBucket,
         category: String,
         minutes: Int,
-        remindAtMillis: Long?
+        remindAtMillis: Long?,
+        isCritical: Boolean = false
     ) {
         val clean = title.trim()
         if (clean.isEmpty()) return
@@ -156,13 +300,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bucket = bucket,
                 category = category.ifBlank { "General" },
                 estimatedMinutes = minutes,
-                remindAtMillis = remindAtMillis
+                remindAtMillis = remindAtMillis,
+                isCritical = isCritical
             )
         )
         repo.addMessage(
             Sender.BOT,
             "🥔 Added \"${saved.title}\" (${saved.bucket.shortLabel} • ${saved.estimatedMinutes}m).",
-            listOf(saved.id)
+            linkedTaskIds = listOf(saved.id)
         )
     }
 
@@ -172,31 +317,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (picks.isEmpty()) {
             repo.addMessage(
                 Sender.BOT,
-                "🥔 No 10-min sparks saved yet! Tell me 2–3 tiny things you enjoy (like 'guitar 10m' or 'doodle 10m')."
+                "No 10-min sparks saved yet! Tell me 2–3 tiny things you enjoy or snap a photo of your notebook list."
             )
             return
         }
-        val listStr = picks.mapIndexed { idx, t ->
-            "${idx + 1}. ${t.title} (${t.category} • ${t.estimatedMinutes}m)"
-        }.joinToString("\n")
+        val listStr = picks.joinToString("\n") { "• ${it.title} (${it.category} • ${it.estimatedMinutes}m)" }
         repo.addMessage(
             Sender.BOT,
-            "Got a few minutes? Pick one small potato step:\n$listStr",
-            picks.map { it.id }
+            "Got a few minutes? Pick one small potato step:\n\n$listStr",
+            linkedTaskIds = picks.map { it.id }
         )
     }
 
     fun switchPersonality(personality: BotPersonality) {
         repo.updateSettings { it.copy(personality = personality) }
-        _statusBanner.value = "Switched personality to ${personality.displayName}"
+        _statusBanner.value = "Switched to ${personality.displayName}"
     }
 
     fun toggleEnergyMode() {
-        val next = if (repo.settings.value.energyMode == EnergyMode.NORMAL) {
-            EnergyMode.LOW_ENERGY
-        } else {
-            EnergyMode.NORMAL
-        }
+        val next = if (repo.settings.value.energyMode == EnergyMode.NORMAL) EnergyMode.LOW_ENERGY else EnergyMode.NORMAL
         repo.setEnergyMode(next)
         _statusBanner.value = if (next == EnergyMode.LOW_ENERGY) {
             "Low Energy mode ON — heavy tasks tucked away 🪫"
@@ -212,33 +351,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _completedPrompt.value = null
     }
 
-    fun stopTimer() {
-        TimerForegroundService.stopTimer(appContext)
-    }
-
-    fun addTimerMinutes(minutes: Int) {
-        TimerForegroundService.addMinutes(appContext, minutes)
-    }
-
-    fun dismissCompletionPrompt() {
-        _completedPrompt.value = null
-    }
+    fun stopTimer() = TimerForegroundService.stopTimer(appContext)
+    fun addTimerMinutes(minutes: Int) = TimerForegroundService.addMinutes(appContext, minutes)
+    fun dismissCompletionPrompt() { _completedPrompt.value = null }
 
     fun markTaskDone(taskId: Long) {
+        ReminderScheduler.cancelAggressiveFollowup(appContext, taskId)
         repo.markTaskStatus(taskId, TaskStatus.DONE)
         _completedPrompt.value = null
     }
 
-    fun dropTask(taskId: Long) {
-        repo.markTaskStatus(taskId, TaskStatus.DROPPED)
-    }
+    fun dropTask(taskId: Long) = repo.markTaskStatus(taskId, TaskStatus.DROPPED)
+    fun reopenTask(taskId: Long) = repo.markTaskStatus(taskId, TaskStatus.ACTIVE)
+    fun deleteTask(taskId: Long) = repo.deleteTask(taskId)
 
-    fun reopenTask(taskId: Long) {
-        repo.markTaskStatus(taskId, TaskStatus.ACTIVE)
-    }
-
-    fun deleteTask(taskId: Long) {
-        repo.deleteTask(taskId)
+    fun toggleTaskCritical(taskId: Long) {
+        val existing = repo.db.getTaskById(taskId) ?: return
+        repo.updateTask(existing.copy(isCritical = !existing.isCritical))
     }
 
     fun rescheduleTask(taskId: Long, remindAtMillis: Long?) {
@@ -257,56 +386,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val existing = repo.db.getTaskById(taskId) ?: return
         val sparkMins = repo.settings.value.defaultSparkMinutes
         repo.updateTask(
-            existing.copy(
-                bucket = TaskBucket.MICRO_SPARK,
-                estimatedMinutes = sparkMins,
-                remindAtMillis = null
-            )
+            existing.copy(bucket = TaskBucket.MICRO_SPARK, estimatedMinutes = sparkMins, remindAtMillis = null)
         )
     }
 
-    fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        repo.updateSettings(transform)
-    }
-
-    fun testAndFetchModels(apiKey: String) {
-        _isTestingKey.value = true
-        _modelTestMessage.value = "Checking which free models have active quota for your key..."
-        viewModelScope.launch {
-            val res = GeminiBrain.testKeyAndFindWorkingModels(apiKey)
-            res.onSuccess { discovery ->
-                _fetchedModels.value = discovery.availableModels
-                _modelTestMessage.value = discovery.statusMessage
-                if (discovery.workingModel != null) {
-                    repo.updateSettings {
-                        it.copy(
-                            geminiApiKey = apiKey.trim(),
-                            geminiModel = discovery.workingModel
-                        )
-                    }
-                } else {
-                    repo.updateSettings { it.copy(geminiApiKey = apiKey.trim()) }
-                }
-            }.onFailure { err ->
-                _modelTestMessage.value = "Check failed: ${err.message}"
-            }
-            _isTestingKey.value = false
-        }
-    }
+    fun toggleLoudAlarm(alarmId: Long, enabled: Boolean) = repo.toggleLoudAlarm(alarmId, enabled)
+    fun deleteLoudAlarm(alarmId: Long) = repo.deleteLoudAlarm(alarmId)
+    fun addManualAlarm(label: String, triggerAtMillis: Long, repeatDaily: Boolean) =
+        repo.addLoudAlarm(label, triggerAtMillis, repeatDaily)
 
     fun addMemoryManually(content: String, tag: String) {
-        if (content.isNotBlank()) {
-            repo.addMemory(content, tag)
+        if (content.isNotBlank()) repo.addMemory(content, tag)
+    }
+
+    fun deleteMemory(memoryId: Long) = repo.deleteMemory(memoryId)
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) = repo.updateSettings(transform)
+
+    fun testProvider(provider: AiProvider, apiKey: String) {
+        _testingProvider.value = provider
+        _providerTestMessages.value = _providerTestMessages.value + (provider to "Probing ${provider.displayName} models...")
+        viewModelScope.launch {
+            val res = AiRouter.testProviderAndPickModel(provider, apiKey)
+            res.onSuccess { discovery ->
+                _fetchedModelsByProvider.value = _fetchedModelsByProvider.value + (provider to discovery.availableModels)
+                _providerTestMessages.value = _providerTestMessages.value + (provider to discovery.statusMessage)
+                repo.updateSettings { s ->
+                    when (provider) {
+                        AiProvider.GEMINI -> s.copy(
+                            geminiApiKey = apiKey.trim(),
+                            geminiModel = discovery.workingModel ?: s.geminiModel
+                        )
+                        AiProvider.GROQ -> s.copy(
+                            groqApiKey = apiKey.trim(),
+                            groqModel = discovery.workingModel ?: s.groqModel
+                        )
+                        AiProvider.OPENROUTER -> s.copy(
+                            openRouterApiKey = apiKey.trim(),
+                            openRouterModel = discovery.workingModel ?: s.openRouterModel
+                        )
+                        AiProvider.MISTRAL -> s.copy(
+                            mistralApiKey = apiKey.trim(),
+                            mistralModel = discovery.workingModel ?: s.mistralModel
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _providerTestMessages.value = _providerTestMessages.value + (provider to "Check failed: ${err.message}")
+            }
+            _testingProvider.value = null
         }
     }
 
-    fun deleteMemory(memoryId: Long) {
-        repo.deleteMemory(memoryId)
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { BackupManager.exportToUri(appContext, uri, repo) }
+            _statusBanner.value = res.getOrElse { "Backup export failed: ${it.message}" }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { BackupManager.importFromUri(appContext, uri, repo) }
+            _statusBanner.value = res.getOrElse { "Restore failed: ${it.message}" }
+        }
     }
 
     fun triggerTestCheckIn() {
         viewModelScope.launch {
             val current = repo.settings.value
+            val tid = repo.currentThreadId.value
             val picks = withContext(Dispatchers.IO) {
                 repo.db.getSparkSuggestions(current.energyMode, limit = 3)
             }.ifEmpty {
@@ -322,16 +471,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val top = picks.first()
             val friendText = withContext(Dispatchers.IO) {
-                GeminiBrain.generateProactiveFriendMessageSync(
+                AiRouter.generateProactiveFriendMessageSync(
                     kind = LocalParser.ProactiveKind.CHECKIN,
                     settings = current,
+                    patternProfile = repo.patternProfile.value,
                     task = top,
                     otherSparks = picks.drop(1),
                     memory = null,
-                    recentMessages = repo.db.getMessages()
+                    recentMessages = repo.db.getRecentMessages(tid, 10)
                 )
             }
-            repo.addMessage(Sender.BOT, friendText, linkedTaskIds = if (top.id > 0L) listOf(top.id) else emptyList())
+            repo.addMessage(Sender.BOT, friendText, threadId = tid, linkedTaskIds = if (top.id > 0L) listOf(top.id) else emptyList())
             NotificationHelper.showFriendChatNotification(
                 context = appContext,
                 botName = current.botName,
@@ -348,8 +498,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun triggerTestResurface() {
         viewModelScope.launch {
             val current = repo.settings.value
-            val memory = withContext(Dispatchers.IO) { repo.db.pickMemoryToResurface() }
-            val candidate = withContext(Dispatchers.IO) { repo.db.getResurfaceCandidates(limit = 1).firstOrNull() }
+            val tid = repo.currentThreadId.value
+            val memory = withContext(Dispatchers.IO) { repo.db.pickMemoriesToResurface(0, 1).firstOrNull() }
+            val candidate = withContext(Dispatchers.IO) { repo.db.getResurfaceCandidates(0, 1).firstOrNull() }
                 ?: if (memory == null) {
                     TaskItem(
                         id = -1L,
@@ -361,16 +512,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
 
             val friendText = withContext(Dispatchers.IO) {
-                GeminiBrain.generateProactiveFriendMessageSync(
+                AiRouter.generateProactiveFriendMessageSync(
                     kind = LocalParser.ProactiveKind.RESURFACE,
                     settings = current,
+                    patternProfile = repo.patternProfile.value,
                     task = candidate,
                     otherSparks = emptyList(),
                     memory = memory,
-                    recentMessages = repo.db.getMessages()
+                    recentMessages = repo.db.getRecentMessages(tid, 10)
                 )
             }
-            repo.addMessage(Sender.BOT, friendText, linkedTaskIds = listOfNotNull(candidate?.id?.takeIf { it > 0L }))
+            repo.addMessage(Sender.BOT, friendText, threadId = tid, linkedTaskIds = listOfNotNull(candidate?.id?.takeIf { it > 0L }))
             NotificationHelper.showFriendChatNotification(
                 context = appContext,
                 botName = current.botName,
@@ -384,19 +536,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearChat() {
-        repo.clearChat()
-    }
-
-    fun showBanner(message: String) {
-        _statusBanner.value = message
-    }
-
-    fun clearBanner() {
-        _statusBanner.value = null
-    }
-
-    fun refreshFromSystem() {
-        repo.refreshAll()
-    }
+    fun clearCurrentThread() = repo.clearCurrentThread()
+    fun showBanner(message: String) { _statusBanner.value = message }
+    fun clearBanner() { _statusBanner.value = null }
+    fun refreshFromSystem() = repo.refreshAll()
 }

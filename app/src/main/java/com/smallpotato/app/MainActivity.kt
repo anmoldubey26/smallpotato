@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +24,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -31,11 +36,17 @@ import com.smallpotato.app.ui.AppTab
 import com.smallpotato.app.ui.MainViewModel
 import com.smallpotato.app.ui.SmallPotatoRoot
 import com.smallpotato.app.ui.theme.SmallPotatoTheme
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
     private val openModeState = mutableStateOf<String?>(null)
+    private var mediaRecorder: MediaRecorder? = null
+    private var currentAudioFile: File? = null
+    private var pendingCameraFile: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 val viewModel: MainViewModel = viewModel()
                 var selectedTab by remember { mutableStateOf(AppTab.CHAT) }
                 var draftText by remember { mutableStateOf("") }
+                var isRecordingAudio by remember { mutableStateOf(false) }
                 var hasNotifPermission by remember {
                     mutableStateOf(NotificationHelper.hasNotificationPermission(this))
                 }
@@ -60,12 +72,11 @@ class MainActivity : ComponentActivity() {
                     hasNotifPermission = granted
                 }
 
-                val voiceLauncher = rememberLauncherForActivityResult(
+                val nativeSpeechLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) { result ->
                     if (result.resultCode == Activity.RESULT_OK) {
-                        val matches = result.data
-                            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                         val spoken = matches?.firstOrNull()?.trim().orEmpty()
                         if (spoken.isNotEmpty()) {
                             if (viewModel.settings.value.voiceAutoSend) {
@@ -77,17 +88,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                fun launchVoiceTyping() {
+                fun launchNativeVoiceTyping() {
                     val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(
-                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                        )
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                         putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Small Potato...")
                     }
                     try {
-                        voiceLauncher.launch(speechIntent)
+                        nativeSpeechLauncher.launch(speechIntent)
                     } catch (_: ActivityNotFoundException) {
                         Toast.makeText(
                             this@MainActivity,
@@ -97,7 +105,125 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Refresh permissions & repository when returning from Settings / background
+                fun startWhisperRecording() {
+                    try {
+                        val dir = File(cacheDir, "voice").apply { mkdirs() }
+                        val outFile = File(dir, "voice_${System.currentTimeMillis()}.m4a")
+                        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            MediaRecorder(this@MainActivity)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaRecorder()
+                        }
+                        rec.apply {
+                            setAudioSource(MediaRecorder.AudioSource.MIC)
+                            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                            setAudioEncodingBitRate(64_000)
+                            setAudioSamplingRate(16_000)
+                            setOutputFile(outFile.absolutePath)
+                            prepare()
+                            start()
+                        }
+                        mediaRecorder = rec
+                        currentAudioFile = outFile
+                        isRecordingAudio = true
+                    } catch (_: Exception) {
+                        mediaRecorder?.release()
+                        mediaRecorder = null
+                        currentAudioFile?.delete()
+                        currentAudioFile = null
+                        isRecordingAudio = false
+                        launchNativeVoiceTyping()
+                    }
+                }
+
+                fun stopWhisperRecordingAndSend() {
+                    isRecordingAudio = false
+                    val rec = mediaRecorder
+                    val file = currentAudioFile
+                    mediaRecorder = null
+                    currentAudioFile = null
+                    try {
+                        rec?.stop()
+                    } catch (_: Exception) {
+                    } finally {
+                        try {
+                            rec?.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (file != null && file.exists() && file.length() > 500L) {
+                        viewModel.transcribeAudioFileAndHandle(file) { text ->
+                            draftText = if (draftText.isBlank()) text else "$draftText $text"
+                        }
+                    } else {
+                        file?.delete()
+                    }
+                }
+
+                val audioPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) startWhisperRecording() else launchNativeVoiceTyping()
+                }
+
+                fun handleVoiceTap() {
+                    if (isRecordingAudio) {
+                        stopWhisperRecordingAndSend()
+                        return
+                    }
+                    val s = viewModel.settings.value
+                    val canUseWhisper = s.useWhisperVoice && s.groqApiKey.isNotBlank() && !s.offlineFallbackOnly
+                    if (!canUseWhisper) {
+                        launchNativeVoiceTyping()
+                        return
+                    }
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasMic) {
+                        startWhisperRecording()
+                    } else {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+
+                val galleryPhotoLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickVisualMedia()
+                ) { uri ->
+                    if (uri != null) {
+                        viewModel.scanNotebookPhoto(uri, draftText.trim())
+                        draftText = ""
+                    }
+                }
+
+                val cameraPhotoLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.TakePicture()
+                ) { success ->
+                    val file = pendingCameraFile
+                    pendingCameraFile = null
+                    if (success && file != null && file.exists()) {
+                        viewModel.scanNotebookPhoto(Uri.fromFile(file), draftText.trim())
+                        draftText = ""
+                    } else {
+                        file?.delete()
+                    }
+                }
+
+                val exportBackupLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/json")
+                ) { uri ->
+                    if (uri != null) viewModel.exportBackup(uri)
+                }
+
+                val importBackupLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) viewModel.importBackup(uri)
+                }
+
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
@@ -113,7 +239,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Prompt once on first launch if notifications aren't granted yet (Android 13+)
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         !NotificationHelper.hasNotificationPermission(this@MainActivity)
@@ -122,7 +247,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Handle widget / notification deep links
                 val openMode = openModeState.value
                 LaunchedEffect(openMode) {
                     when (openMode) {
@@ -132,12 +256,10 @@ class MainActivity : ComponentActivity() {
                         "DUMP", "CHAT" -> selectedTab = AppTab.CHAT
                         "VOICE" -> {
                             selectedTab = AppTab.CHAT
-                            launchVoiceTyping()
+                            handleVoiceTap()
                         }
                     }
-                    if (openMode != null) {
-                        openModeState.value = null
-                    }
+                    if (openMode != null) openModeState.value = null
                 }
 
                 SmallPotatoRoot(
@@ -146,6 +268,7 @@ class MainActivity : ComponentActivity() {
                     onSelectTab = { selectedTab = it },
                     draftText = draftText,
                     onDraftChange = { draftText = it },
+                    isRecordingAudio = isRecordingAudio,
                     hasNotifPermission = hasNotifPermission,
                     canExactAlarm = canExactAlarm,
                     onRequestNotifPermission = {
@@ -167,10 +290,50 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onOpenBatterySettings = { openAppDetailsSettings() },
-                    onStartVoiceTyping = { launchVoiceTyping() }
+                    onVoiceTap = { handleVoiceTap() },
+                    onPickGalleryPhoto = {
+                        galleryPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onTakeCameraPhoto = {
+                        try {
+                            val dir = File(cacheDir, "camera").apply { mkdirs() }
+                            val file = File(dir, "note_${System.currentTimeMillis()}.jpg")
+                            pendingCameraFile = file
+                            val uri = FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "$packageName.fileprovider",
+                                file
+                            )
+                            cameraPhotoLauncher.launch(uri)
+                        } catch (_: Exception) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Camera unavailable — try Gallery instead!",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onExportBackup = {
+                        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                        exportBackupLauncher.launch("small-potato-backup-$stamp.json")
+                    },
+                    onImportBackup = {
+                        importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        try {
+            mediaRecorder?.release()
+        } catch (_: Exception) {
+        }
+        mediaRecorder = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

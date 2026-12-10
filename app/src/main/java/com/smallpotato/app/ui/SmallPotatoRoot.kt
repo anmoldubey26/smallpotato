@@ -39,7 +39,7 @@ import com.smallpotato.app.ui.theme.rememberReducedMotion
 
 enum class AppTab(val label: String) {
     CHAT("Chat"),
-    TASKS("Sparks"),
+    TASKS("Memory"),
     TIMER("Timer"),
     SETTINGS("Settings")
 }
@@ -51,25 +51,37 @@ fun SmallPotatoRoot(
     onSelectTab: (AppTab) -> Unit,
     draftText: String,
     onDraftChange: (String) -> Unit,
+    isRecordingAudio: Boolean,
     hasNotifPermission: Boolean,
     canExactAlarm: Boolean,
     onRequestNotifPermission: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onStartVoiceTyping: () -> Unit
+    onVoiceTap: () -> Unit,
+    onPickGalleryPhoto: () -> Unit,
+    onTakeCameraPhoto: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit
 ) {
+    val threads by viewModel.threads.collectAsState()
+    val currentThreadId by viewModel.currentThreadId.collectAsState()
     val tasks by viewModel.tasks.collectAsState()
     val memories by viewModel.memories.collectAsState()
+    val alarms by viewModel.alarms.collectAsState()
     val messages by viewModel.messages.collectAsState()
+    val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val patternProfile by viewModel.patternProfile.collectAsState()
     val timerState by viewModel.timerState.collectAsState()
     val remainingMillis by viewModel.remainingMillis.collectAsState()
     val isThinking by viewModel.isThinking.collectAsState()
+    val streamingReply by viewModel.streamingReply.collectAsState()
+    val isTranscribing by viewModel.isTranscribing.collectAsState()
     val completedPrompt by viewModel.completedPrompt.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
-    val fetchedModels by viewModel.fetchedModels.collectAsState()
-    val modelTestMessage by viewModel.modelTestMessage.collectAsState()
-    val isTestingKey by viewModel.isTestingKey.collectAsState()
+    val fetchedModelsByProvider by viewModel.fetchedModelsByProvider.collectAsState()
+    val providerTestMessages by viewModel.providerTestMessages.collectAsState()
+    val testingProvider by viewModel.testingProvider.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val isKeyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -147,12 +159,18 @@ fun SmallPotatoRoot(
             ) { tab ->
                 when (tab) {
                     AppTab.CHAT -> ChatScreen(
+                        threads = threads,
+                        currentThreadId = currentThreadId,
                         messages = messages,
+                        hasOlderMessages = hasOlderMessages,
                         tasks = tasks,
                         settings = settings,
                         timerState = timerState,
                         remainingMillis = remainingMillis,
                         isThinking = isThinking,
+                        streamingReply = streamingReply,
+                        isRecordingAudio = isRecordingAudio,
+                        isTranscribing = isTranscribing,
                         draftText = draftText,
                         onDraftChange = onDraftChange,
                         hasNotifPermission = hasNotifPermission,
@@ -160,7 +178,13 @@ fun SmallPotatoRoot(
                         onRequestNotifPermission = onRequestNotifPermission,
                         onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                         onSendMessage = { viewModel.sendChatMessage(it) },
-                        onStartVoiceTyping = onStartVoiceTyping,
+                        onVoiceTap = onVoiceTap,
+                        onPickGalleryPhoto = onPickGalleryPhoto,
+                        onTakeCameraPhoto = onTakeCameraPhoto,
+                        onSelectThread = { viewModel.selectThread(it) },
+                        onCreateThread = { mode -> viewModel.createThread(mode) },
+                        onDeleteThread = { viewModel.deleteThread(it) },
+                        onLoadOlderMessages = { viewModel.loadOlderMessages() },
                         onSwitchPersonality = { viewModel.switchPersonality(it) },
                         onToggleEnergy = { viewModel.toggleEnergyMode() },
                         onStartTimer = { t ->
@@ -181,6 +205,7 @@ fun SmallPotatoRoot(
                     AppTab.TASKS -> TasksScreen(
                         tasks = tasks,
                         memories = memories,
+                        alarms = alarms,
                         settings = settings,
                         onStartTimer = { t ->
                             viewModel.startTimer(t, t.title, t.estimatedMinutes)
@@ -190,13 +215,17 @@ fun SmallPotatoRoot(
                         onDropTask = { viewModel.dropTask(it) },
                         onReopenTask = { viewModel.reopenTask(it) },
                         onDeleteTask = { viewModel.deleteTask(it) },
+                        onToggleCritical = { viewModel.toggleTaskCritical(it) },
                         onReschedule = { id, millis -> viewModel.rescheduleTask(id, millis) },
                         onConvertToSpark = { viewModel.convertToSpark(it) },
                         onQuickAddOffline = { title, bucket, cat, mins ->
                             viewModel.quickAddOffline(title, bucket, cat, mins, null)
                         },
                         onAddMemory = { content, tag -> viewModel.addMemoryManually(content, tag) },
-                        onDeleteMemory = { id -> viewModel.deleteMemory(id) }
+                        onDeleteMemory = { id -> viewModel.deleteMemory(id) },
+                        onAddManualAlarm = { label, millis, daily -> viewModel.addManualAlarm(label, millis, daily) },
+                        onToggleAlarm = { id, enabled -> viewModel.toggleLoudAlarm(id, enabled) },
+                        onDeleteAlarm = { id -> viewModel.deleteLoudAlarm(id) }
                     )
 
                     AppTab.TIMER -> TimerScreen(
@@ -214,19 +243,23 @@ fun SmallPotatoRoot(
 
                     AppTab.SETTINGS -> SettingsScreen(
                         settings = settings,
-                        fetchedModels = fetchedModels,
-                        modelTestMessage = modelTestMessage,
-                        isTestingKey = isTestingKey,
+                        patternProfile = patternProfile,
+                        fetchedModelsByProvider = fetchedModelsByProvider,
+                        providerTestMessages = providerTestMessages,
+                        testingProvider = testingProvider,
                         hasNotifPermission = hasNotifPermission,
                         canExactAlarm = canExactAlarm,
                         onUpdateSettings = { viewModel.updateSettings(it) },
-                        onTestAndFetchModels = { viewModel.testAndFetchModels(it) },
+                        onTestProvider = { prov, key -> viewModel.testProvider(prov, key) },
+                        onRefreshPatternsNow = { viewModel.refreshPatternProfileNow() },
+                        onExportBackup = onExportBackup,
+                        onImportBackup = onImportBackup,
                         onTriggerTestCheckIn = { viewModel.triggerTestCheckIn() },
                         onTriggerTestResurface = { viewModel.triggerTestResurface() },
                         onRequestNotifPermission = onRequestNotifPermission,
                         onOpenExactAlarmSettings = onOpenExactAlarmSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
-                        onClearChat = { viewModel.clearChat() }
+                        onClearCurrentChat = { viewModel.clearCurrentThread() }
                     )
                 }
             }
