@@ -4,7 +4,9 @@ import com.smallpotato.app.model.AggressiveReminderLevel
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LifeShelf
 import com.smallpotato.app.model.MemoryItem
+import com.smallpotato.app.model.ParkedThought
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import java.text.SimpleDateFormat
@@ -562,5 +564,95 @@ object LocalParser {
         }
         val suffix = if (!fallbackNote.isNullOrBlank()) "\n\n($fallbackNote)" else ""
         return "$prefix$body$suffix"
+    }
+
+    fun tryFastLocalBubbleCommand(
+        rawCommand: String,
+        shelves: List<LifeShelf>
+    ): BubbleCommandResult? {
+        val text = rawCommand.trim()
+        val lower = text.lowercase(Locale.getDefault())
+        if (text.split(Regex("\\s+")).size > 10) return null
+
+        val createMatch = Regex("^(?:create|make|add)\\s+(?:a\\s+|new\\s+)?(?:shelf|category|list)\\s+(?:called\\s+|named\\s+)?(.+)$", RegexOption.IGNORE_CASE).find(text)
+        if (createMatch != null) {
+            val name = createMatch.groupValues[1].trim().trim('"', '\'').take(36)
+            if (name.isNotEmpty()) {
+                return BubbleCommandResult(
+                    reply = "Created shelf \"$name\" ✓",
+                    shelfActions = listOf(ParsedShelfAction(action = "CREATE", name = name, isQuiet = true)),
+                    savedByLocal = true
+                )
+            }
+        }
+
+        val delMatch = Regex("^(?:delete|remove)\\s+(?:the\\s+)?(?:shelf\\s+)?(.+?)(?:\\s+shelf)?$", RegexOption.IGNORE_CASE).find(text)
+        if (delMatch != null && (lower.contains("shelf") || shelves.any { it.name.equals(delMatch.groupValues[1].trim(), true) })) {
+            val targetName = delMatch.groupValues[1].trim().trim('"', '\'')
+            val hit = shelves.firstOrNull { it.name.equals(targetName, true) }
+            if (hit != null) {
+                return BubbleCommandResult(
+                    reply = "Removed shelf \"${hit.name}\" (kept all items safe) ✓",
+                    shelfActions = listOf(ParsedShelfAction(action = "DELETE", shelfId = hit.id, name = hit.name)),
+                    savedByLocal = true
+                )
+            }
+        }
+        return null
+    }
+
+    fun organizeThoughtsOffline(
+        thoughts: List<ParkedThought>,
+        shelves: List<LifeShelf>,
+        settings: AppSettings
+    ): BrainSortPlan {
+        fun shelfFor(vararg hints: String, defaultFirst: Boolean = false): Long? {
+            for (h in hints) {
+                shelves.firstOrNull {
+                    it.name.contains(h, ignoreCase = true) || it.aiRule.contains(h, ignoreCase = true)
+                }?.let { return it.id }
+            }
+            return if (defaultFirst) shelves.firstOrNull()?.id else shelves.lastOrNull()?.id
+        }
+
+        val proposed = thoughts.map { th ->
+            val low = th.rawText.lowercase(Locale.getDefault())
+            val isDaily = low.contains("routine") || low.contains("daily") || low.contains("every day")
+            val isBuy = low.contains("buy ") || low.contains("purchase") || low.contains("wishlist") || low.contains("order ")
+            val isFuture = low.contains("next month") || low.contains("end of month") || low.contains("next 15") || low.contains("next week") || low.contains("later")
+            val remindAt = extractReminderMillis(low)
+
+            val targetShelf = when {
+                isDaily -> shelfFor("routine", "habit") ?: shelves.firstOrNull()?.id
+                isBuy -> shelfFor("buy", "wishlist", "shop") ?: shelfFor("idea")
+                isFuture -> shelfFor("15", "month", "later", "future") ?: shelfFor("idea")
+                remindAt != null -> shelfFor("today", "urgent", defaultFirst = true)
+                else -> shelfFor("idea", "random", "curiosity") ?: shelves.lastOrNull()?.id
+            }
+
+            val bucket = when {
+                remindAt != null || low.contains("study") -> TaskBucket.DEEP_TASK
+                isBuy || isFuture -> TaskBucket.IDEA_VAULT
+                else -> detectBucket(low, remindAt)
+            }
+
+            SortProposedTask(
+                sourceThoughtId = th.id,
+                originalThought = th.rawText,
+                title = cleanTitle(th.rawText, low),
+                bucket = bucket,
+                targetShelfId = targetShelf,
+                category = detectCategory(low),
+                estimatedMinutes = extractMinutes(low, bucket, settings.defaultSparkMinutes),
+                remindAtMillis = remindAt,
+                repeatDaily = isDaily,
+                isCritical = low.contains("must") || low.contains("urgent")
+            )
+        }
+        return BrainSortPlan(
+            summary = "Offline local sort organized ${proposed.size} thought${if (proposed.size == 1) "" else "s"} onto your shelves.",
+            proposedTasks = proposed,
+            usedFallback = true
+        )
     }
 }

@@ -4,15 +4,19 @@ import android.content.Context
 import android.net.Uri
 import com.smallpotato.app.model.AggressiveReminderLevel
 import com.smallpotato.app.model.AiProvider
+import com.smallpotato.app.model.BehaviorMetrics
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.ChatMessage
 import com.smallpotato.app.model.ChatMode
 import com.smallpotato.app.model.ChatThread
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LifeShelf
 import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.MemoryItem
+import com.smallpotato.app.model.ParkedThought
 import com.smallpotato.app.model.ResurfaceSource
 import com.smallpotato.app.model.Sender
+import com.smallpotato.app.model.SprintRule
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
@@ -28,14 +32,18 @@ object BackupManager {
     fun exportJsonString(repo: AppRepository): String {
         val settings = repo.prefs.loadSettings()
         val pattern = repo.prefs.loadPatternProfile()
+        val behavior = repo.prefs.loadBehaviorMetrics()
         val threads = repo.db.getAllThreads()
         val messages = repo.db.getAllMessagesForBackup()
         val tasks = repo.db.getAllTasks()
         val memories = repo.db.getAllMemories()
         val alarms = repo.db.getAllAlarms()
+        val shelves = repo.db.getAllShelves()
+        val thoughts = repo.db.getAllParkedThoughtsForBackup()
+        val sprints = repo.db.getAllSprints()
 
         return JSONObject().apply {
-            put("version", 2)
+            put("version", 3)
             put("exportedAtMillis", System.currentTimeMillis())
 
             put("settings", JSONObject().apply {
@@ -76,6 +84,17 @@ object BackupManager {
                 put("resurfaceSource", settings.resurfaceSource.name)
                 put("resurfaceMinAgeDays", settings.resurfaceMinAgeDays)
                 put("offlineFallbackOnly", settings.offlineFallbackOnly)
+                put("autoApplyBrainSort", settings.autoApplyBrainSort)
+                put("tutorialEnabled", settings.tutorialEnabled)
+                put("tutorialSeenVersion", settings.tutorialSeenVersion)
+            })
+
+            put("behaviorMetrics", JSONObject().apply {
+                put("lastPrivateReport", behavior.lastPrivateReport)
+                put("lastReportGeneratedAtMillis", behavior.lastReportGeneratedAtMillis)
+                put("skipReasons", JSONObject().apply {
+                    behavior.skipReasons.forEach { (k, v) -> put(k, v) }
+                })
             })
 
             put("patternProfile", JSONObject().apply {
@@ -107,11 +126,16 @@ object BackupManager {
                         put("title", t.title)
                         put("details", t.details)
                         put("bucket", t.bucket.name)
+                        put("shelfId", t.shelfId ?: JSONObject.NULL)
                         put("category", t.category)
                         put("estimatedMinutes", t.estimatedMinutes)
                         put("remindAtMillis", t.remindAtMillis ?: JSONObject.NULL)
+                        put("wakeUpAtMillis", t.wakeUpAtMillis ?: JSONObject.NULL)
                         put("repeatDaily", t.repeatDaily)
                         put("isCritical", t.isCritical)
+                        put("isDailyHighlight", t.isDailyHighlight)
+                        put("skipReasonTag", t.skipReasonTag)
+                        put("sprintId", t.sprintId ?: JSONObject.NULL)
                         put("snoozeCount", t.snoozeCount)
                         put("deepWarmupSent", t.deepWarmupSent)
                         put("deepHalfwaySent", t.deepHalfwaySent)
@@ -158,6 +182,50 @@ object BackupManager {
                         put("linkedTaskIds", JSONArray(m.linkedTaskIds))
                         put("savedMemories", JSONArray(m.savedMemories))
                         put("imageNote", m.imageNote)
+                    })
+                }
+            })
+
+            put("shelves", JSONArray().apply {
+                shelves.forEach { s ->
+                    put(JSONObject().apply {
+                        put("id", s.id)
+                        put("name", s.name)
+                        put("emoji", s.emoji)
+                        put("aiRule", s.aiRule)
+                        put("isQuiet", s.isQuiet)
+                        put("sortOrder", s.sortOrder)
+                        put("isDailyRoutineShelf", s.isDailyRoutineShelf)
+                    })
+                }
+            })
+
+            put("parkedThoughts", JSONArray().apply {
+                thoughts.forEach { p ->
+                    put(JSONObject().apply {
+                        put("id", p.id)
+                        put("rawText", p.rawText)
+                        put("createdAtMillis", p.createdAtMillis)
+                        put("isSorted", p.isSorted)
+                    })
+                }
+            })
+
+            put("sprints", JSONArray().apply {
+                sprints.forEach { r ->
+                    put(JSONObject().apply {
+                        put("id", r.id)
+                        put("groupName", r.groupName)
+                        put("taskTitle", r.taskTitle)
+                        put("shelfId", r.shelfId)
+                        put("bucket", r.bucket.name)
+                        put("category", r.category)
+                        put("estimatedMinutes", r.estimatedMinutes)
+                        put("startDayMillis", r.startDayMillis)
+                        put("expiresAtMillis", r.expiresAtMillis ?: JSONObject.NULL)
+                        put("isActive", r.isActive)
+                        put("completedCount", r.completedCount)
+                        put("missedCount", r.missedCount)
                     })
                 }
             })
@@ -208,11 +276,16 @@ object BackupManager {
                         title = o.optString("title", "Task"),
                         details = o.optString("details", ""),
                         bucket = TaskBucket.fromString(o.optString("bucket")),
+                        shelfId = if (o.isNull("shelfId")) null else o.optLong("shelfId"),
                         category = o.optString("category", "General"),
                         estimatedMinutes = o.optInt("estimatedMinutes", 10),
                         remindAtMillis = if (o.isNull("remindAtMillis")) null else o.optLong("remindAtMillis"),
+                        wakeUpAtMillis = if (o.isNull("wakeUpAtMillis")) null else o.optLong("wakeUpAtMillis"),
                         repeatDaily = o.optBoolean("repeatDaily", false),
                         isCritical = o.optBoolean("isCritical", false),
+                        isDailyHighlight = o.optBoolean("isDailyHighlight", false),
+                        skipReasonTag = o.optString("skipReasonTag", ""),
+                        sprintId = if (o.isNull("sprintId")) null else o.optLong("sprintId"),
                         snoozeCount = o.optInt("snoozeCount", 0),
                         deepWarmupSent = o.optBoolean("deepWarmupSent", false),
                         deepHalfwaySent = o.optBoolean("deepHalfwaySent", false),
@@ -325,7 +398,79 @@ object BackupManager {
                         resurfaceCount = s.optInt("resurfaceCount", current.resurfaceCount),
                         resurfaceSource = ResurfaceSource.fromString(s.optString("resurfaceSource", current.resurfaceSource.name)),
                         resurfaceMinAgeDays = s.optInt("resurfaceMinAgeDays", current.resurfaceMinAgeDays),
-                        offlineFallbackOnly = s.optBoolean("offlineFallbackOnly", current.offlineFallbackOnly)
+                        offlineFallbackOnly = s.optBoolean("offlineFallbackOnly", current.offlineFallbackOnly),
+                        autoApplyBrainSort = s.optBoolean("autoApplyBrainSort", current.autoApplyBrainSort),
+                        tutorialEnabled = s.optBoolean("tutorialEnabled", current.tutorialEnabled),
+                        tutorialSeenVersion = s.optInt("tutorialSeenVersion", current.tutorialSeenVersion)
+                    )
+                )
+            }
+
+            val shelves = mutableListOf<LifeShelf>()
+            val shelfArr = root.optJSONArray("shelves") ?: JSONArray()
+            for (i in 0 until shelfArr.length()) {
+                val o = shelfArr.getJSONObject(i)
+                shelves.add(
+                    LifeShelf(
+                        id = o.optLong("id", (i + 1).toLong()),
+                        name = o.optString("name", "Shelf"),
+                        emoji = o.optString("emoji", "📌"),
+                        aiRule = o.optString("aiRule", ""),
+                        isQuiet = o.optBoolean("isQuiet", false),
+                        sortOrder = o.optInt("sortOrder", i),
+                        isDailyRoutineShelf = o.optBoolean("isDailyRoutineShelf", false)
+                    )
+                )
+            }
+
+            val parkedThoughts = mutableListOf<ParkedThought>()
+            val parkArr = root.optJSONArray("parkedThoughts") ?: JSONArray()
+            for (i in 0 until parkArr.length()) {
+                val o = parkArr.getJSONObject(i)
+                parkedThoughts.add(
+                    ParkedThought(
+                        id = o.optLong("id", (i + 1).toLong()),
+                        rawText = o.optString("rawText", ""),
+                        createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
+                        isSorted = o.optBoolean("isSorted", false)
+                    )
+                )
+            }
+
+            val sprints = mutableListOf<SprintRule>()
+            val sprintArr = root.optJSONArray("sprints") ?: JSONArray()
+            for (i in 0 until sprintArr.length()) {
+                val o = sprintArr.getJSONObject(i)
+                sprints.add(
+                    SprintRule(
+                        id = o.optLong("id", (i + 1).toLong()),
+                        groupName = o.optString("groupName", "Routine"),
+                        taskTitle = o.optString("taskTitle", "Task"),
+                        shelfId = o.optLong("shelfId", 1L),
+                        bucket = TaskBucket.fromString(o.optString("bucket")),
+                        category = o.optString("category", "General"),
+                        estimatedMinutes = o.optInt("estimatedMinutes", 15),
+                        startDayMillis = o.optLong("startDayMillis", System.currentTimeMillis()),
+                        expiresAtMillis = if (o.isNull("expiresAtMillis")) null else o.optLong("expiresAtMillis"),
+                        isActive = o.optBoolean("isActive", true),
+                        completedCount = o.optInt("completedCount", 0),
+                        missedCount = o.optInt("missedCount", 0)
+                    )
+                )
+            }
+
+            root.optJSONObject("behaviorMetrics")?.let { b ->
+                val cur = repo.prefs.loadBehaviorMetrics()
+                val skipObj = b.optJSONObject("skipReasons")
+                val skipMap = mutableMapOf<String, Int>()
+                if (skipObj != null) {
+                    skipObj.keys().forEach { k -> skipMap[k] = skipObj.optInt(k, 0) }
+                }
+                repo.prefs.saveBehaviorMetrics(
+                    cur.copy(
+                        lastPrivateReport = b.optString("lastPrivateReport", cur.lastPrivateReport),
+                        lastReportGeneratedAtMillis = b.optLong("lastReportGeneratedAtMillis", cur.lastReportGeneratedAtMillis),
+                        skipReasons = if (skipMap.isNotEmpty()) skipMap else cur.skipReasons
                     )
                 )
             }
@@ -350,7 +495,16 @@ object BackupManager {
                 )
             }
 
-            repo.db.replaceAllDataFromBackup(threads, messages, tasks, memories, alarms)
+            repo.db.replaceAllDataFromBackup(
+                threads = threads,
+                messages = messages,
+                tasks = tasks,
+                memories = memories,
+                alarms = alarms,
+                shelves = shelves,
+                parkedThoughts = parkedThoughts,
+                sprints = sprints
+            )
             val firstThreadId = threads.firstOrNull()?.id ?: 1L
             repo.prefs.setCurrentThreadId(firstThreadId)
             repo.refreshAll()

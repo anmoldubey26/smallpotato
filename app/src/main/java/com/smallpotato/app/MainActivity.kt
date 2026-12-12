@@ -59,6 +59,8 @@ class MainActivity : ComponentActivity() {
                 var selectedTab by remember { mutableStateOf(AppTab.CHAT) }
                 var draftText by remember { mutableStateOf("") }
                 var isRecordingAudio by remember { mutableStateOf(false) }
+                var openParkBubbleSignal by remember { mutableStateOf(false) }
+                var pendingVoiceCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
                 var hasNotifPermission by remember {
                     mutableStateOf(NotificationHelper.hasNotificationPermission(this))
                 }
@@ -78,13 +80,19 @@ class MainActivity : ComponentActivity() {
                     if (result.resultCode == Activity.RESULT_OK) {
                         val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                         val spoken = matches?.firstOrNull()?.trim().orEmpty()
+                        val customCb = pendingVoiceCallback
+                        pendingVoiceCallback = null
                         if (spoken.isNotEmpty()) {
-                            if (viewModel.settings.value.voiceAutoSend) {
+                            if (customCb != null) {
+                                customCb(spoken)
+                            } else if (viewModel.settings.value.voiceAutoSend) {
                                 viewModel.sendChatMessage(spoken)
                             } else {
                                 draftText = if (draftText.isBlank()) spoken else "$draftText $spoken"
                             }
                         }
+                    } else {
+                        pendingVoiceCallback = null
                     }
                 }
 
@@ -251,11 +259,16 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(openMode) {
                     when (openMode) {
                         "TASKS" -> selectedTab = AppTab.TASKS
+                        "PARK" -> {
+                            selectedTab = AppTab.TASKS
+                            openParkBubbleSignal = true
+                        }
                         "TIMER" -> selectedTab = AppTab.TIMER
                         "SETTINGS" -> selectedTab = AppTab.SETTINGS
                         "DUMP", "CHAT" -> selectedTab = AppTab.CHAT
                         "VOICE" -> {
                             selectedTab = AppTab.CHAT
+                            pendingVoiceCallback = null
                             handleVoiceTap()
                         }
                     }
@@ -269,6 +282,8 @@ class MainActivity : ComponentActivity() {
                     draftText = draftText,
                     onDraftChange = { draftText = it },
                     isRecordingAudio = isRecordingAudio,
+                    openParkBubbleSignal = openParkBubbleSignal,
+                    onConsumeParkBubbleSignal = { openParkBubbleSignal = false },
                     hasNotifPermission = hasNotifPermission,
                     canExactAlarm = canExactAlarm,
                     onRequestNotifPermission = {
@@ -290,7 +305,14 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onOpenBatterySettings = { openAppDetailsSettings() },
-                    onVoiceTap = { handleVoiceTap() },
+                    onVoiceTap = {
+                        pendingVoiceCallback = null
+                        handleVoiceTap()
+                    },
+                    onVoiceCapture = { callback ->
+                        pendingVoiceCallback = callback
+                        launchNativeVoiceTyping()
+                    },
                     onPickGalleryPhoto = {
                         galleryPhotoLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)

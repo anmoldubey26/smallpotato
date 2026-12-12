@@ -52,12 +52,15 @@ fun SmallPotatoRoot(
     draftText: String,
     onDraftChange: (String) -> Unit,
     isRecordingAudio: Boolean,
+    openParkBubbleSignal: Boolean,
+    onConsumeParkBubbleSignal: () -> Unit,
     hasNotifPermission: Boolean,
     canExactAlarm: Boolean,
     onRequestNotifPermission: () -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onVoiceTap: () -> Unit,
+    onVoiceCapture: ((String) -> Unit) -> Unit,
     onPickGalleryPhoto: () -> Unit,
     onTakeCameraPhoto: () -> Unit,
     onExportBackup: () -> Unit,
@@ -66,13 +69,23 @@ fun SmallPotatoRoot(
     val threads by viewModel.threads.collectAsState()
     val currentThreadId by viewModel.currentThreadId.collectAsState()
     val tasks by viewModel.tasks.collectAsState()
+    val shelves by viewModel.shelves.collectAsState()
+    val parkedThoughts by viewModel.parkedThoughts.collectAsState()
+    val predictiveChips by viewModel.predictiveChips.collectAsState()
     val memories by viewModel.memories.collectAsState()
     val alarms by viewModel.alarms.collectAsState()
     val messages by viewModel.messages.collectAsState()
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val patternProfile by viewModel.patternProfile.collectAsState()
+    val behaviorMetrics by viewModel.behaviorMetrics.collectAsState()
     val tokenUsage by viewModel.tokenUsage.collectAsState()
+    val pendingSortPlan by viewModel.pendingSortPlan.collectAsState()
+    val isBubbleBusy by viewModel.isBubbleBusy.collectAsState()
+    val isOrganizing by viewModel.isOrganizing.collectAsState()
+    val bubbleLastReply by viewModel.bubbleLastReply.collectAsState()
+    val isGeneratingBehaviorReport by viewModel.isGeneratingBehaviorReport.collectAsState()
+    val forceShowTutorial by viewModel.forceShowTutorial.collectAsState()
     val timerState by viewModel.timerState.collectAsState()
     val remainingMillis by viewModel.remainingMillis.collectAsState()
     val isThinking by viewModel.isThinking.collectAsState()
@@ -123,7 +136,7 @@ fun SmallPotatoRoot(
                         selected = selectedTab == AppTab.TASKS,
                         onClick = { onSelectTab(AppTab.TASKS) },
                         icon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
-                        label = { Text("Memory") }
+                        label = { Text("Life Hub") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == AppTab.TIMER,
@@ -205,18 +218,30 @@ fun SmallPotatoRoot(
 
                     AppTab.TASKS -> TasksScreen(
                         tasks = tasks,
+                        shelves = shelves,
+                        parkedThoughts = parkedThoughts,
+                        predictiveChips = predictiveChips,
                         memories = memories,
                         alarms = alarms,
                         settings = settings,
+                        pendingSortPlan = pendingSortPlan,
+                        isBubbleBusy = isBubbleBusy,
+                        isOrganizing = isOrganizing,
+                        bubbleLastReply = bubbleLastReply,
+                        openParkBubbleSignal = openParkBubbleSignal,
+                        onConsumeParkBubbleSignal = onConsumeParkBubbleSignal,
                         onStartTimer = { t ->
                             viewModel.startTimer(t, t.title, t.estimatedMinutes)
                             onSelectTab(AppTab.TIMER)
                         },
                         onMarkDone = { viewModel.markTaskDone(it) },
-                        onDropTask = { viewModel.dropTask(it) },
+                        onDropTaskWithReason = { id, r -> viewModel.dropTaskWithReason(id, r) },
+                        onSnoozeTaskWithReason = { id, r -> viewModel.snoozeTaskWithReason(id, r) },
                         onReopenTask = { viewModel.reopenTask(it) },
                         onDeleteTask = { viewModel.deleteTask(it) },
                         onToggleCritical = { viewModel.toggleTaskCritical(it) },
+                        onSetDailyHighlight = { viewModel.setDailyHighlight(it) },
+                        onMoveTaskToShelf = { tid, sid -> viewModel.moveTaskToShelf(tid, sid) },
                         onReschedule = { id, millis -> viewModel.rescheduleTask(id, millis) },
                         onConvertToSpark = { viewModel.convertToSpark(it) },
                         onQuickAddOffline = { title, bucket, cat, mins ->
@@ -226,7 +251,22 @@ fun SmallPotatoRoot(
                         onDeleteMemory = { id -> viewModel.deleteMemory(id) },
                         onAddManualAlarm = { label, millis, daily -> viewModel.addManualAlarm(label, millis, daily) },
                         onToggleAlarm = { id, enabled -> viewModel.toggleLoudAlarm(id, enabled) },
-                        onDeleteAlarm = { id -> viewModel.deleteLoudAlarm(id) }
+                        onDeleteAlarm = { id -> viewModel.deleteLoudAlarm(id) },
+                        onParkThought = { viewModel.parkThought(it) },
+                        onDeleteParkedThought = { viewModel.deleteParkedThought(it) },
+                        onOrganizeBrainPark = { viewModel.organizeBrainPark() },
+                        onToggleSortProposal = { idx, sel -> viewModel.updatePendingSortSelection(idx, sel) },
+                        onConfirmSortPlan = { viewModel.confirmPendingSortPlan() },
+                        onDismissSortPlan = { viewModel.dismissPendingSortPlan() },
+                        onRunBubbleCommand = { viewModel.runBubbleCommand(it) },
+                        onClearBubbleReply = { viewModel.clearBubbleReply() },
+                        onApplyPredictiveChip = { chip -> viewModel.applyPredictiveChip(chip) },
+                        onDismissPredictiveChip = { chipId -> viewModel.dismissPredictiveChip(chipId) },
+                        onCreateShelf = { nm, em, rule, quiet -> viewModel.createShelf(nm, em, rule, quiet) },
+                        onUpdateShelf = { viewModel.updateShelf(it) },
+                        onDeleteShelf = { viewModel.deleteShelf(it) },
+                        onAddSprintRule = { g, t, sid, b, cat, m, d -> viewModel.addSprintRule(g, t, sid, b, cat, m, d) },
+                        onVoiceCapture = onVoiceCapture
                     )
 
                     AppTab.TIMER -> TimerScreen(
@@ -245,15 +285,20 @@ fun SmallPotatoRoot(
                     AppTab.SETTINGS -> SettingsScreen(
                         settings = settings,
                         patternProfile = patternProfile,
+                        behaviorMetrics = behaviorMetrics,
                         tokenUsage = tokenUsage,
                         fetchedModelsByProvider = fetchedModelsByProvider,
                         providerTestMessages = providerTestMessages,
                         testingProvider = testingProvider,
+                        isGeneratingBehaviorReport = isGeneratingBehaviorReport,
                         hasNotifPermission = hasNotifPermission,
                         canExactAlarm = canExactAlarm,
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onTestProvider = { prov, key -> viewModel.testProvider(prov, key) },
                         onRefreshPatternsNow = { viewModel.refreshPatternProfileNow() },
+                        onGeneratePrivateBehaviorReport = { viewModel.generatePrivateBehaviorReport() },
+                        onCopiedMessage = { msg -> viewModel.showBanner(msg) },
+                        onReplayTutorial = { viewModel.replayTutorial() },
                         onExportBackup = onExportBackup,
                         onImportBackup = onImportBackup,
                         onTriggerTestCheckIn = { viewModel.triggerTestCheckIn() },
@@ -266,5 +311,14 @@ fun SmallPotatoRoot(
                 }
             }
         }
+    }
+
+    val shouldShowTutorial = forceShowTutorial ||
+        (settings.tutorialEnabled && settings.tutorialSeenVersion < MainViewModel.TUTORIAL_VERSION)
+    if (shouldShowTutorial) {
+        TutorialOverlay(
+            onSwitchTab = onSelectTab,
+            onFinish = { viewModel.markTutorialSeen() }
+        )
     }
 }

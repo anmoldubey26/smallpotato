@@ -8,8 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,43 +29,58 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Snooze
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.smallpotato.app.ai.BrainSortPlan
 import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LifeShelf
 import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.MemoryItem
+import com.smallpotato.app.model.ParkedThought
+import com.smallpotato.app.model.PredictiveChip
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.TaskStatus
@@ -74,28 +91,39 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private enum class TaskTab(val label: String) {
-    MEMORIES("Memories"),
-    SPARKS("10m Sparks"),
-    TIMED("Timed"),
-    DEEP("Deep"),
-    ALARMS("Alarms"),
-    VAULT("Idea Vault"),
-    DONE("Done")
+private enum class HubFilter {
+    ALL_ACTIVE,
+    BRAIN_PARK,
+    CUSTOM_SHELF,
+    ALARMS,
+    MEMORIES,
+    DONE
 }
 
 @Composable
 fun TasksScreen(
     tasks: List<TaskItem>,
+    shelves: List<LifeShelf>,
+    parkedThoughts: List<ParkedThought>,
+    predictiveChips: List<PredictiveChip>,
     memories: List<MemoryItem>,
     alarms: List<LoudAlarmItem>,
     settings: AppSettings,
+    pendingSortPlan: BrainSortPlan?,
+    isBubbleBusy: Boolean,
+    isOrganizing: Boolean,
+    bubbleLastReply: String?,
+    openParkBubbleSignal: Boolean,
+    onConsumeParkBubbleSignal: () -> Unit,
     onStartTimer: (TaskItem) -> Unit,
     onMarkDone: (Long) -> Unit,
-    onDropTask: (Long) -> Unit,
+    onDropTaskWithReason: (Long, String) -> Unit,
+    onSnoozeTaskWithReason: (Long, String) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onToggleCritical: (Long) -> Unit,
+    onSetDailyHighlight: (Long) -> Unit,
+    onMoveTaskToShelf: (Long, Long) -> Unit,
     onReschedule: (Long, Long?) -> Unit,
     onConvertToSpark: (Long) -> Unit,
     onQuickAddOffline: (String, TaskBucket, String, Int) -> Unit,
@@ -103,33 +131,70 @@ fun TasksScreen(
     onDeleteMemory: (Long) -> Unit,
     onAddManualAlarm: (String, Long, Boolean) -> Unit,
     onToggleAlarm: (Long, Boolean) -> Unit,
-    onDeleteAlarm: (Long) -> Unit
+    onDeleteAlarm: (Long) -> Unit,
+    onParkThought: (String) -> Unit,
+    onDeleteParkedThought: (Long) -> Unit,
+    onOrganizeBrainPark: () -> Unit,
+    onToggleSortProposal: (Int, Boolean) -> Unit,
+    onConfirmSortPlan: () -> Unit,
+    onDismissSortPlan: () -> Unit,
+    onRunBubbleCommand: (String) -> Unit,
+    onClearBubbleReply: () -> Unit,
+    onApplyPredictiveChip: (PredictiveChip) -> Unit,
+    onDismissPredictiveChip: (String) -> Unit,
+    onCreateShelf: (String, String, String, Boolean) -> Unit,
+    onUpdateShelf: (LifeShelf) -> Unit,
+    onDeleteShelf: (Long) -> Unit,
+    onAddSprintRule: (String, String, Long, TaskBucket, String, Int, Int?) -> Unit,
+    onVoiceCapture: ((String) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotion()
-    var selectedTab by remember { mutableStateOf(TaskTab.MEMORIES) }
-    var selectedCategory by remember { mutableStateOf("All") }
+    var filterMode by remember { mutableStateOf(HubFilter.ALL_ACTIVE) }
+    var selectedShelfId by remember(shelves) { mutableLongStateOf(shelves.firstOrNull()?.id ?: 1L) }
     var pickedSpark by remember { mutableStateOf<TaskItem?>(null) }
+
     var showAddTaskDialog by remember { mutableStateOf(false) }
     var showAddMemoryDialog by remember { mutableStateOf(false) }
     var showAddAlarmDialog by remember { mutableStateOf(false) }
+    var showAddSprintDialog by remember { mutableStateOf(false) }
+    var editingShelf by remember { mutableStateOf<LifeShelf?>(null) }
+    var creatingShelf by remember { mutableStateOf(false) }
 
-    val categories = remember(tasks) {
-        listOf("All") + tasks.map { it.category }.distinct().sorted()
+    var showBubbleDialog by remember { mutableStateOf(false) }
+    var bubbleStartInPark by remember { mutableStateOf(true) }
+
+    LaunchedEffect(openParkBubbleSignal) {
+        if (openParkBubbleSignal) {
+            onConsumeParkBubbleSignal()
+            bubbleStartInPark = true
+            showBubbleDialog = true
+        }
     }
 
-    val filteredTasks = remember(tasks, selectedTab, selectedCategory) {
+    var pendingReasonPrompt by remember { mutableStateOf<Pair<Long, Boolean>?>(null) } // (taskId, isDrop vs snooze)
+
+    val shelfById = remember(shelves) { shelves.associateBy { it.id } }
+    val quietShelfIds = remember(shelves) { shelves.filter { it.isQuiet }.map { it.id }.toSet() }
+    val selectedShelf = shelfById[selectedShelfId]
+
+    val dailyHighlight = remember(tasks) {
+        tasks.firstOrNull { it.status == TaskStatus.ACTIVE && it.isDailyHighlight }
+    }
+
+    val filteredTasks = remember(tasks, filterMode, selectedShelfId, settings.energyMode, quietShelfIds) {
         tasks.filter { task ->
-            val tabMatch = when (selectedTab) {
-                TaskTab.MEMORIES, TaskTab.ALARMS -> false
-                TaskTab.TIMED -> task.status == TaskStatus.ACTIVE && task.remindAtMillis != null
-                TaskTab.SPARKS -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.MICRO_SPARK
-                TaskTab.DEEP -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.DEEP_TASK
-                TaskTab.VAULT -> task.status == TaskStatus.ACTIVE && task.bucket == TaskBucket.IDEA_VAULT
-                TaskTab.DONE -> task.status == TaskStatus.DONE || task.status == TaskStatus.DROPPED
+            when (filterMode) {
+                HubFilter.BRAIN_PARK, HubFilter.ALARMS, HubFilter.MEMORIES -> false
+                HubFilter.DONE -> task.status == TaskStatus.DONE || task.status == TaskStatus.DROPPED
+                HubFilter.CUSTOM_SHELF -> task.status == TaskStatus.ACTIVE && task.shelfId == selectedShelfId
+                HubFilter.ALL_ACTIVE -> {
+                    val isActive = task.status == TaskStatus.ACTIVE
+                    val hideQuiet = settings.energyMode == EnergyMode.LOW_ENERGY &&
+                        task.shelfId != null && quietShelfIds.contains(task.shelfId) && !task.isCritical && !task.isDailyHighlight
+                    isActive && !hideQuiet
+                }
             }
-            val catMatch = selectedCategory == "All" || task.category == selectedCategory
-            tabMatch && catMatch
         }
     }
 
@@ -143,16 +208,38 @@ fun TasksScreen(
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    when (selectedTab) {
-                        TaskTab.MEMORIES -> showAddMemoryDialog = true
-                        TaskTab.ALARMS -> showAddAlarmDialog = true
-                        else -> showAddTaskDialog = true
-                    }
-                }
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Add")
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        onClearBubbleReply()
+                        bubbleStartInPark = false
+                        showBubbleDialog = true
+                    },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Text("🥔✨ AI Bubble", fontWeight = FontWeight.SemiBold)
+                }
+
+                SmallFloatingActionButton(
+                    onClick = {
+                        when (filterMode) {
+                            HubFilter.MEMORIES -> showAddMemoryDialog = true
+                            HubFilter.ALARMS -> showAddAlarmDialog = true
+                            HubFilter.BRAIN_PARK -> {
+                                onClearBubbleReply()
+                                bubbleStartInPark = true
+                                showBubbleDialog = true
+                            }
+                            else -> showAddTaskDialog = true
+                        }
+                    }
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Manual add")
+                }
             }
         }
     ) { innerPad ->
@@ -161,22 +248,42 @@ fun TasksScreen(
                 .fillMaxSize()
                 .padding(innerPad)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    text = "💭 Memory, Sparks & Alarms",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "🌿 Kaizen Life Hub",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            onClick = {
+                                onClearBubbleReply()
+                                bubbleStartInPark = true
+                                showBubbleDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("🅿️ Park (0 tok)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
                 if (settings.energyMode == EnergyMode.LOW_ENERGY) {
                     Text(
-                        text = "🪫 Low Energy mode: random check-ins skip heavy Deep Tasks",
+                        text = "🪫 Simple Mode ON: quiet shelves & heavy clutter hidden to protect energy",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
+                // Today's 1 Highlight OR Quick Spark Card
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                     shape = RoundedCornerShape(16.dp),
@@ -185,111 +292,295 @@ fun TasksScreen(
                         .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        val shown = pickedSpark?.takeIf { s -> availableSparks.any { it.id == s.id } }
-                            ?: availableSparks.firstOrNull()
-                        AnimatedContent(
-                            targetState = shown,
-                            transitionSpec = {
-                                val dur = if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL
-                                (fadeIn(tween(dur, easing = PotatoMotion.EaseOut)) +
-                                    if (reducedMotion) fadeIn(tween(0)) else slideInVertically(tween(dur, easing = PotatoMotion.EaseOut)) { 10 })
-                                    .togetherWith(fadeOut(tween(if (reducedMotion) 0 else 120)))
-                            },
-                            label = "hero_spark_swap"
-                        ) { targetSpark ->
-                            if (targetSpark != null) {
-                                Column {
-                                    Text(
-                                        text = "Got ${targetSpark.estimatedMinutes} minutes right now?",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                    Text(
-                                        text = "${targetSpark.title} (${targetSpark.category})",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = { onStartTimer(targetSpark) }) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Start ${targetSpark.estimatedMinutes}m")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val others = availableSparks.filter { it.id != targetSpark.id }
-                                                pickedSpark = (others.ifEmpty { availableSparks }).randomOrNull()
+                        if (dailyHighlight != null) {
+                            Text(
+                                text = "⭐ TODAY'S 1 HIGHLIGHT",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = dailyHighlight.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { onStartTimer(dailyHighlight) }) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Start ${dailyHighlight.estimatedMinutes}m")
+                                }
+                                OutlinedButton(onClick = { onMarkDone(dailyHighlight.id) }) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Done ✓")
+                                }
+                            }
+                        } else {
+                            val shown = pickedSpark?.takeIf { s -> availableSparks.any { it.id == s.id } }
+                                ?: availableSparks.firstOrNull()
+                            AnimatedContent(
+                                targetState = shown,
+                                transitionSpec = {
+                                    val dur = if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL
+                                    (fadeIn(tween(dur, easing = PotatoMotion.EaseOut)) +
+                                        if (reducedMotion) fadeIn(tween(0)) else slideInVertically(tween(dur, easing = PotatoMotion.EaseOut)) { 10 })
+                                        .togetherWith(fadeOut(tween(if (reducedMotion) 0 else 120)))
+                                },
+                                label = "hero_spark_swap"
+                            ) { targetSpark ->
+                                if (targetSpark != null) {
+                                    Column {
+                                        Text(
+                                            text = "No Highlight picked yet — got ${targetSpark.estimatedMinutes} mins?",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                        Text(
+                                            text = "${targetSpark.title} (${targetSpark.category})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = { onStartTimer(targetSpark) }) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Start ${targetSpark.estimatedMinutes}m")
                                             }
-                                        ) {
-                                            Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Swap")
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val others = availableSparks.filter { it.id != targetSpark.id }
+                                                    pickedSpark = (others.ifEmpty { availableSparks }).randomOrNull()
+                                                }
+                                            ) {
+                                                Icon(Icons.Rounded.Shuffle, contentDescription = null, Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Swap")
+                                            }
                                         }
                                     }
+                                } else {
+                                    Column {
+                                        Text(
+                                            text = "${shelves.size} custom shelves • ${memories.size} memories • ${alarms.count { it.enabled }} alarms",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Tap ⭐ on any task below to make it Today's Highlight, or tap 🅿️ Park anytime.",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
                                 }
-                            } else {
-                                Column {
-                                    Text(
-                                        text = "${memories.size} memories • ${alarms.count { it.enabled }} active alarms",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Just chat with ${settings.botName} naturally or snap a notebook photo.",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
+                            }
+                        }
+                    }
+                }
+
+                // Brain Park Inbox Banner when parked thoughts await sorting
+                if (parkedThoughts.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "🅿️ ${parkedThoughts.size} parked thought${if (parkedThoughts.size > 1) "s" else ""} waiting",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { filterMode = HubFilter.BRAIN_PARK }
+                            )
+                            Button(
+                                onClick = onOrganizeBrainPark,
+                                enabled = !isOrganizing,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isOrganizing) "Sorting..." else "Organize", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
                 }
             }
 
+            // Predictive "Gboard-Style" Daily Routines & Temporary Sprint Chips (0 tokens!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = { showAddSprintDialog = true },
+                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(15.dp)) },
+                    label = { Text("Routine / Sprint", style = MaterialTheme.typography.labelSmall) }
+                )
+                predictiveChips.forEach { chip ->
+                    FilterChip(
+                        selected = chip.isMiniRescue,
+                        onClick = { onApplyPredictiveChip(chip) },
+                        label = {
+                            Text(
+                                "+ ${chip.label}" + if (chip.badgeText.isNotBlank()) " • ${chip.badgeText}" else "",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Skip today",
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { onDismissPredictiveChip(chip.id) }
+                            )
+                        }
+                    )
+                }
+            }
+
+            // Flexible Dynamic Shelf Filter Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                TaskTab.entries.forEach { tab ->
+                FilterChip(
+                    selected = filterMode == HubFilter.ALL_ACTIVE,
+                    onClick = { filterMode = HubFilter.ALL_ACTIVE },
+                    label = { Text("All Today") }
+                )
+                FilterChip(
+                    selected = filterMode == HubFilter.BRAIN_PARK,
+                    onClick = { filterMode = HubFilter.BRAIN_PARK },
+                    label = { Text("🅿️ Park (${parkedThoughts.size})") }
+                )
+                shelves.forEach { shelf ->
+                    val count = tasks.count { it.status == TaskStatus.ACTIVE && it.shelfId == shelf.id }
                     FilterChip(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        label = { Text(tab.label) }
+                        selected = filterMode == HubFilter.CUSTOM_SHELF && selectedShelfId == shelf.id,
+                        onClick = {
+                            selectedShelfId = shelf.id
+                            filterMode = HubFilter.CUSTOM_SHELF
+                        },
+                        label = {
+                            Text(
+                                "${shelf.emoji} ${shelf.name}" +
+                                    (if (shelf.isQuiet) " 🌙" else "") +
+                                    " ($count)"
+                            )
+                        }
                     )
                 }
+                FilterChip(
+                    selected = false,
+                    onClick = { creatingShelf = true },
+                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, Modifier.size(15.dp)) },
+                    label = { Text("New Shelf") }
+                )
+                FilterChip(
+                    selected = filterMode == HubFilter.ALARMS,
+                    onClick = { filterMode = HubFilter.ALARMS },
+                    label = { Text("Alarms") }
+                )
+                FilterChip(
+                    selected = filterMode == HubFilter.MEMORIES,
+                    onClick = { filterMode = HubFilter.MEMORIES },
+                    label = { Text("Memories") }
+                )
+                FilterChip(
+                    selected = filterMode == HubFilter.DONE,
+                    onClick = { filterMode = HubFilter.DONE },
+                    label = { Text("Done") }
+                )
             }
 
-            if (selectedTab != TaskTab.MEMORIES && selectedTab != TaskTab.ALARMS && categories.size > 2) {
+            if (filterMode == HubFilter.CUSTOM_SHELF && selectedShelf != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    categories.forEach { cat ->
-                        FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
-                            label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
-                        )
+                    Text(
+                        text = selectedShelf.aiRule.ifBlank { "No AI sorting rule yet — tap Edit to add one" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { editingShelf = selectedShelf },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Edit Shelf", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 84.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 148.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                when (selectedTab) {
-                    TaskTab.MEMORIES -> {
+                when (filterMode) {
+                    HubFilter.BRAIN_PARK -> {
+                        if (parkedThoughts.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "Brain Park is clear! Whenever a random thought pops up mid-task, tap '🅿️ Park (0 tok)' to dump it here and keep working.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        } else {
+                            items(parkedThoughts, key = { it.id }) { th ->
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🅿️ ${th.rawText}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        IconButton(onClick = { onDeleteParkedThought(th.id) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete parked thought")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HubFilter.MEMORIES -> {
                         if (memories.isEmpty()) {
                             item {
                                 Text(
-                                    text = "No saved memories yet! Mention feelings, random observations, or things you notice in Chat and Small Potato will remember them here.",
+                                    text = "No saved memories yet! Important personal context and reflections get stored here cleanly.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp)
@@ -302,11 +593,11 @@ fun TasksScreen(
                         }
                     }
 
-                    TaskTab.ALARMS -> {
+                    HubFilter.ALARMS -> {
                         if (alarms.isEmpty()) {
                             item {
                                 Text(
-                                    text = "No loud alarms set yet! Tell the chatbot \"ring an alarm in 10 mins\" or \"set an alarm for 11:00 PM\", or tap + below.",
+                                    text = "No loud alarms set yet! Tell the AI \"ring an alarm in 10 mins\" or tap + below.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp)
@@ -327,7 +618,7 @@ fun TasksScreen(
                         if (filteredTasks.isEmpty()) {
                             item {
                                 Text(
-                                    text = "Nothing here yet — and that's totally fine.",
+                                    text = "Nothing on this shelf yet — use 🅿️ Park, tap a predictive chip, or tap +.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp)
@@ -335,14 +626,20 @@ fun TasksScreen(
                             }
                         } else {
                             items(filteredTasks, key = { it.id }) { task ->
+                                val taskShelf = task.shelfId?.let { shelfById[it] }
                                 TaskCard(
                                     task = task,
+                                    shelfLabel = taskShelf?.let { "${it.emoji} ${it.name}" },
+                                    shelves = shelves,
                                     onStartTimer = { onStartTimer(task) },
                                     onMarkDone = { onMarkDone(task.id) },
-                                    onDrop = { onDropTask(task.id) },
+                                    onDrop = { pendingReasonPrompt = task.id to true },
+                                    onSnooze = { pendingReasonPrompt = task.id to false },
                                     onReopen = { onReopenTask(task.id) },
                                     onDelete = { onDeleteTask(task.id) },
                                     onToggleCritical = { onToggleCritical(task.id) },
+                                    onSetHighlight = { onSetDailyHighlight(task.id) },
+                                    onMoveToShelf = { destId -> onMoveTaskToShelf(task.id, destId) },
                                     onMakeSpark = { onConvertToSpark(task.id) },
                                     onPickTime = {
                                         val cal = Calendar.getInstance()
@@ -373,13 +670,84 @@ fun TasksScreen(
         }
     }
 
+    if (showBubbleDialog) {
+        FloatingBubbleDialog(
+            initialParkMode = bubbleStartInPark,
+            isBusy = isBubbleBusy,
+            bubbleReply = bubbleLastReply,
+            shelves = shelves,
+            onDismiss = { showBubbleDialog = false },
+            onParkThought = onParkThought,
+            onRunAiCommand = onRunBubbleCommand,
+            onVoiceCapture = onVoiceCapture
+        )
+    }
+
+    pendingSortPlan?.let { plan ->
+        BrainSortReviewDialog(
+            plan = plan,
+            shelves = shelves,
+            onToggleItem = onToggleSortProposal,
+            onConfirmApply = onConfirmSortPlan,
+            onDismiss = onDismissSortPlan
+        )
+    }
+
+    if (creatingShelf) {
+        ShelfEditorDialog(
+            initialShelf = null,
+            canDelete = false,
+            onDismiss = { creatingShelf = false },
+            onSave = { name, emoji, rule, quiet ->
+                onCreateShelf(name, emoji, rule, quiet)
+                creatingShelf = false
+            }
+        )
+    }
+
+    editingShelf?.let { sh ->
+        ShelfEditorDialog(
+            initialShelf = sh,
+            canDelete = shelves.size > 1,
+            onDismiss = { editingShelf = null },
+            onSave = { name, emoji, rule, quiet ->
+                onUpdateShelf(sh.copy(name = name, emoji = emoji, aiRule = rule, isQuiet = quiet))
+                editingShelf = null
+            },
+            onDelete = {
+                onDeleteShelf(sh.id)
+                filterMode = HubFilter.ALL_ACTIVE
+                editingShelf = null
+            }
+        )
+    }
+
+    if (showAddSprintDialog) {
+        SprintAddDialog(
+            shelves = shelves,
+            onDismiss = { showAddSprintDialog = false },
+            onConfirm = { grp, title, shelfId, bucket, cat, mins, days ->
+                onAddSprintRule(grp, title, shelfId, bucket, cat, mins, days)
+                showAddSprintDialog = false
+            }
+        )
+    }
+
+    pendingReasonPrompt?.let { (taskId, isDrop) ->
+        SkipReasonDialog(
+            actionLabel = if (isDrop) "Let Go" else "Snooze 30m",
+            onDismiss = { pendingReasonPrompt = null },
+            onPickReason = { reason ->
+                pendingReasonPrompt = null
+                if (isDrop) onDropTaskWithReason(taskId, reason)
+                else onSnoozeTaskWithReason(taskId, reason)
+            }
+        )
+    }
+
     if (showAddTaskDialog) {
         QuickOfflineTaskDialog(
-            initialBucket = when (selectedTab) {
-                TaskTab.DEEP -> TaskBucket.DEEP_TASK
-                TaskTab.VAULT -> TaskBucket.IDEA_VAULT
-                else -> TaskBucket.MICRO_SPARK
-            },
+            initialBucket = TaskBucket.MICRO_SPARK,
             defaultSparkMins = settings.defaultSparkMinutes,
             onDismiss = { showAddTaskDialog = false },
             onConfirm = { title, bucket, cat, mins ->
@@ -584,17 +952,23 @@ private fun AddMemoryDialog(
 @Composable
 private fun TaskCard(
     task: TaskItem,
+    shelfLabel: String?,
+    shelves: List<LifeShelf>,
     onStartTimer: () -> Unit,
     onMarkDone: () -> Unit,
     onDrop: () -> Unit,
+    onSnooze: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
     onToggleCritical: () -> Unit,
+    onSetHighlight: () -> Unit,
+    onMoveToShelf: (Long) -> Unit,
     onMakeSpark: () -> Unit,
     onPickTime: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()) }
     val now = System.currentTimeMillis()
+    var moveMenuOpen by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -605,14 +979,17 @@ private fun TaskCard(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = (if (task.isCritical) "🔥 " else "") + task.title,
+                        text = (if (task.isDailyHighlight) "⭐ " else if (task.isCritical) "🔥 " else "") + task.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "${task.bucket.label} • ${task.category} • ${task.estimatedMinutes}m" +
-                            (if (task.repeatDaily) " • 🔁 Daily" else "") +
-                            (if (task.isCritical) " • Must-Do" else ""),
+                        text = listOfNotNull(
+                            shelfLabel,
+                            "${task.estimatedMinutes}m",
+                            if (task.repeatDaily) "🔁 Daily" else null,
+                            if (task.isCritical) "Must-Do" else null
+                        ).joinToString(" • "),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -627,20 +1004,23 @@ private fun TaskCard(
                 }
 
                 if (task.status == TaskStatus.ACTIVE) {
-                    IconButton(onClick = onStartTimer, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onStartTimer, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = "Start timer", tint = MaterialTheme.colorScheme.primary)
                     }
-                    IconButton(onClick = onMarkDone, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onMarkDone, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Check, contentDescription = "Done", tint = MaterialTheme.colorScheme.secondary)
                     }
-                    IconButton(onClick = onDrop, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onSnooze, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Snooze, contentDescription = "Snooze")
+                    }
+                    IconButton(onClick = onDrop, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Let go")
                     }
                 } else {
-                    IconButton(onClick = onReopen, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onReopen, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Restore")
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Delete")
                     }
                 }
@@ -661,29 +1041,56 @@ private fun TaskCard(
                     modifier = Modifier
                         .padding(top = 4.dp)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    TextButton(onClick = onPickTime, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Icon(Icons.Rounded.Schedule, contentDescription = null, Modifier.size(15.dp))
+                    TextButton(onClick = onSetHighlight, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Icon(
+                            Icons.Rounded.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = if (task.isDailyHighlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.width(4.dp))
-                        Text("Set Time", style = MaterialTheme.typography.labelSmall)
+                        Text(if (task.isDailyHighlight) "Highlight ✓" else "Highlight", style = MaterialTheme.typography.labelSmall)
                     }
+
+                    Box {
+                        TextButton(onClick = { moveMenuOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Text("📁 Move Shelf", style = MaterialTheme.typography.labelSmall)
+                        }
+                        DropdownMenu(expanded = moveMenuOpen, onDismissRequest = { moveMenuOpen = false }) {
+                            shelves.forEach { sh ->
+                                DropdownMenuItem(
+                                    text = { Text("${sh.emoji} ${sh.name}") },
+                                    onClick = {
+                                        onMoveToShelf(sh.id)
+                                        moveMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    TextButton(onClick = onPickTime, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Time", style = MaterialTheme.typography.labelSmall)
+                    }
+
                     TextButton(onClick = onToggleCritical, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                         Icon(
                             Icons.Rounded.LocalFireDepartment,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                             tint = if (task.isCritical) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            if (task.isCritical) "Must-Do ✓" else "Mark Must-Do",
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Text(if (task.isCritical) "Must-Do ✓" else "Must-Do", style = MaterialTheme.typography.labelSmall)
                     }
+
                     if (task.bucket != TaskBucket.MICRO_SPARK) {
                         TextButton(onClick = onMakeSpark, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text("Shrink to 10m Spark", style = MaterialTheme.typography.labelSmall)
+                            Text("10m Spark", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

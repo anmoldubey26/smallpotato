@@ -7,8 +7,11 @@ import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.ChatMessage
 import com.smallpotato.app.model.ChatMode
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LifeShelf
 import com.smallpotato.app.model.MemoryItem
+import com.smallpotato.app.model.ParkedThought
 import com.smallpotato.app.model.Sender
+import com.smallpotato.app.model.SprintRule
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
 import com.smallpotato.app.model.UserPatternProfile
@@ -859,6 +862,425 @@ object AiRouter {
             alarmsToSet = alarms,
             timerToStart = timerAction,
             suggestedThreadTitle = threadTitle
+        )
+    }
+
+    suspend fun processShelfBubbleCommand(
+        commandText: String,
+        settings: AppSettings,
+        shelves: List<LifeShelf>,
+        activeTasks: List<TaskItem>,
+        sprints: List<SprintRule>
+    ): BubbleCommandResult = withContext(Dispatchers.IO) {
+        LocalParser.tryFastLocalBubbleCommand(commandText, shelves)?.let { return@withContext it }
+
+        val attempts = buildAttemptPlan(settings).take(4)
+        if (settings.offlineFallbackOnly || attempts.isEmpty()) {
+            return@withContext BubbleCommandResult(
+                reply = "Offline mode: tap Edit on any shelf directly, or go online for natural AI shelf commands!",
+                usedFallback = true
+            )
+        }
+
+        val shelfLines = shelves.joinToString("\n") { s ->
+            "- id=${s.id} | ${s.emoji} ${s.name} | quiet=${s.isQuiet} | rule=${s.aiRule.take(80)}"
+        }
+        val taskLines = activeTasks.take(18).joinToString("\n") { t ->
+            "- id=${t.id} | shelfId=${t.shelfId ?: 1L} | ${t.title.take(60)}"
+        }
+        val sprintLines = sprints.filter { it.isActive }.take(10).joinToString("\n") { sp ->
+            "- ${sp.groupName}: ${sp.taskTitle} (${sp.estimatedMinutes}m)"
+        }.ifBlank { "None" }
+
+        val nowStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault()).format(Date())
+        val prompt = """
+            You are Small Potato's Floating Life-Workspace Commander. Time: $nowStr
+            Current Shelves:
+            $shelfLines
+            Active Tasks (subset):
+            ${taskLines.ifBlank { "None" }}
+            Active Routines/Sprints:
+            $sprintLines
+
+            User command: "$commandText"
+
+            Return ONLY valid JSON:
+            {
+              "reply": "Short clear confirmation (1 sentence)",
+              "shelf_actions": [{"action":"CREATE|DELETE|RENAME|UPDATE_RULE|TOGGLE_QUIET","shelf_id":null,"name":"...","emoji":"📌","ai_rule":"1-line sorting rule","is_quiet":false}],
+              "move_tasks": [{"task_id": 1, "target_shelf_id": null, "target_shelf_name": "..."}],
+              "create_sprints": [{"group_name":"Exam Prep","task_title":"Physics","shelf_name":"Today & Urgent","category":"Study","estimated_minutes":120,"duration_days":7}],
+              "create_tasks": [{"title":"...","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","category":"General","estimated_minutes":10,"remind_at_iso":null,"repeat_daily":false,"is_critical":false}],
+              "set_highlight_title": null,
+              "set_energy_mode": null,
+              "set_personality": null
+            }
+            Notes: Use `create_sprints` for multi-day daily exam/habit commitments (`duration_days: null` if ongoing). Omit empty arrays.
+        """.trimIndent()
+
+        var lastErr: String? = null
+        for ((prov, model, key) in attempts) {
+            var pTok = 0; var oTok = 0; var cTok = 0
+            try {
+                val raw = when (prov) {
+                    AiProvider.GEMINI -> {
+                        val c = JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+                        GeminiBrain.streamGemini(key, model, "JSON only.", c, stream = false, maxOutputTokens = 550, disableThinking = settings.ecoTokenSaver, onUsage = { p, o, ch -> pTok = p; oTok = o; cTok = ch }) {}
+                    }
+                    else -> {
+                        val m = JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
+                        OpenAiCompatClient.streamChat(prov, key, model, m, stream = false, maxTokens = 550, onUsage = { p, o -> pTok = p; oTok = o }) {}
+                    }
+                }
+                val parsed = parseBubbleCommandJson(raw, settings)
+                if (parsed != null) {
+                    return@withContext parsed.copy(promptTokens = pTok, outputTokens = oTok, cachedTokens = cTok)
+                }
+            } catch (e: ProviderHttpException) {
+                recordFailureCooldown(prov, model, e)
+                lastErr = e.message
+            } catch (e: Exception) {
+                lastErr = e.message
+            }
+        }
+        BubbleCommandResult(
+            reply = "Couldn't run that command online (${lastErr?.take(60) ?: "network error"}).",
+            usedFallback = true
+        )
+    }
+
+    suspend fun organizeParkedThoughts(
+        thoughts: List<ParkedThought>,
+        settings: AppSettings,
+        shelves: List<LifeShelf>,
+        activeTasks: List<TaskItem>
+    ): BrainSortPlan = withContext(Dispatchers.IO) {
+        if (thoughts.isEmpty()) return@withContext BrainSortPlan("Brain Park is empty!")
+        val attempts = buildAttemptPlan(settings).take(4)
+        if (settings.offlineFallbackOnly || attempts.isEmpty()) {
+            return@withContext LocalParser.organizeThoughtsOffline(thoughts, shelves, settings)
+        }
+
+        val shelfLines = shelves.joinToString("\n") { s ->
+            "- id=${s.id} | ${s.emoji} ${s.name} | rule=${s.aiRule.take(90)}"
+        }
+        val taskLines = activeTasks.take(15).joinToString("\n") { t ->
+            "- id=${t.id} | ${t.title.take(55)}"
+        }.ifBlank { "None" }
+        val thoughtLines = thoughts.joinToString("\n") { th ->
+            "- id=${th.id}: ${th.rawText.replace("\n", " ").take(220)}"
+        }
+        val nowStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.getDefault()).format(Date())
+
+        val prompt = """
+            Sort these Brain Park thoughts cleanly using the user's current shelves. Fix voice-typing errors and NEVER duplicate existing tasks.
+            Time: $nowStr
+            Current Shelves:
+            $shelfLines
+            Existing Active Tasks:
+            $taskLines
+            Parked Thoughts:
+            $thoughtLines
+
+            Return ONLY valid JSON:
+            {
+              "summary": "Short 1-sentence summary of what you sorted",
+              "suggested_shelves": [{"action":"CREATE","name":"...","emoji":"📌","ai_rule":"...","is_quiet":true}],
+              "proposed_tasks": [{
+                "source_thought_id": 1,
+                "title": "Clean concise title",
+                "details": "",
+                "bucket": "DEEP_TASK|MICRO_SPARK|IDEA_VAULT",
+                "target_shelf_id": 4,
+                "suggested_new_shelf_name": null,
+                "category": "Study|Drawing|Music|Life|Health|General",
+                "estimated_minutes": 10,
+                "remind_at_iso": null,
+                "wake_up_at_iso": null,
+                "repeat_daily": false,
+                "is_critical": false
+              }],
+              "proposed_memories": [{"source_thought_id": 2, "content": "...", "tag": "Observation|Preference|Feeling|Life"}],
+              "update_tasks": [{"id": 1, "details": "..."}],
+              "discarded_thought_ids": []
+            }
+            Rules: Put shopping in Wishlist/Buy shelf, end-of-month/next-15-days in Future/Later shelf (optionally set wake_up_at_iso), routines in Daily Routines (`repeat_daily:true`), curiosity/random thoughts in Random Ideas (`IDEA_VAULT`). Only suggest a new shelf if 3+ thoughts clearly need it.
+        """.trimIndent()
+
+        for ((prov, model, key) in attempts) {
+            var pTok = 0; var oTok = 0; var cTok = 0
+            try {
+                val raw = when (prov) {
+                    AiProvider.GEMINI -> {
+                        val c = JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+                        GeminiBrain.streamGemini(key, model, "JSON only.", c, stream = false, maxOutputTokens = 900, disableThinking = settings.ecoTokenSaver, onUsage = { p, o, ch -> pTok = p; oTok = o; cTok = ch }) {}
+                    }
+                    else -> {
+                        val m = JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
+                        OpenAiCompatClient.streamChat(prov, key, model, m, stream = false, maxTokens = 900, onUsage = { p, o -> pTok = p; oTok = o }) {}
+                    }
+                }
+                val parsed = parseBrainSortPlanJson(raw, thoughts, settings)
+                if (parsed != null) {
+                    return@withContext parsed.copy(promptTokens = pTok, outputTokens = oTok, cachedTokens = cTok)
+                }
+            } catch (e: ProviderHttpException) {
+                recordFailureCooldown(prov, model, e)
+            } catch (_: Exception) {
+            }
+        }
+        LocalParser.organizeThoughtsOffline(thoughts, shelves, settings)
+    }
+
+    suspend fun synthesizePrivateBehaviorReport(
+        privacySafeMetricsSummary: String,
+        settings: AppSettings
+    ): Result<Pair<String, Triple<Int, Int, Int>>> = withContext(Dispatchers.IO) {
+        val attempts = buildAttemptPlan(settings).take(3)
+        if (settings.offlineFallbackOnly || attempts.isEmpty()) {
+            return@withContext Result.failure(RuntimeException("Enable an online AI provider key first to generate Behavioral Diagnosis."))
+        }
+        val prompt = """
+            You are a Kaizen Behavioral & Habit System Analyst.
+            Notice: NO private chats or personal feelings are shown for privacy. Analyze ONLY these quantitative habit & app-structure metrics and write a concise, practical report (<180 words) with 4 crisp bullet sections:
+            1. Peak Focus & Distraction Windows
+            2. Recurring Friction / Failure Patterns
+            3. Ideal Tone & Task Sizing
+            4. Recommended Shelf / Routine Tweaks
+
+            $privacySafeMetricsSummary
+        """.trimIndent()
+
+        var lastErr: String? = null
+        for ((prov, model, key) in attempts) {
+            var pTok = 0; var oTok = 0; var cTok = 0
+            try {
+                val reply = when (prov) {
+                    AiProvider.GEMINI -> {
+                        val c = JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))))
+                        GeminiBrain.streamGemini(key, model, "Concise anonymous behavioral report only.", c, stream = false, maxOutputTokens = 380, disableThinking = settings.ecoTokenSaver, onUsage = { p, o, ch -> pTok = p; oTok = o; cTok = ch }) {}
+                    }
+                    else -> {
+                        val m = JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
+                        OpenAiCompatClient.streamChat(prov, key, model, m, stream = false, maxTokens = 380, onUsage = { p, o -> pTok = p; oTok = o }) {}
+                    }
+                }.trim()
+                if (reply.isNotBlank()) {
+                    val header = "=== Small Potato Private Pattern & System Report ===\n(Behavioral metrics only — zero personal chats/memories included)\n\n"
+                    return@withContext Result.success(
+                        Pair(header + reply + "\n\n---\n" + privacySafeMetricsSummary, Triple(pTok, oTok, cTok))
+                    )
+                }
+            } catch (e: ProviderHttpException) {
+                recordFailureCooldown(prov, model, e)
+                lastErr = e.message
+            } catch (e: Exception) {
+                lastErr = e.message
+            }
+        }
+        Result.failure(RuntimeException(lastErr ?: "Could not reach AI provider"))
+    }
+
+    private fun extractJsonObject(raw: String): JSONObject? {
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        return try {
+            val first = cleaned.indexOf('{')
+            val last = cleaned.lastIndexOf('}')
+            if (first >= 0 && last > first) JSONObject(cleaned.substring(first, last + 1)) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseBubbleCommandJson(raw: String, settings: AppSettings): BubbleCommandResult? {
+        val json = extractJsonObject(raw) ?: return null
+        val reply = json.optString("reply", "Done!").ifBlank { "Done!" }
+
+        val shelfActs = mutableListOf<ParsedShelfAction>()
+        val sArr = json.optJSONArray("shelf_actions") ?: JSONArray()
+        for (i in 0 until sArr.length()) {
+            val o = sArr.optJSONObject(i) ?: continue
+            val act = o.optString("action", "").trim()
+            if (act.isEmpty()) continue
+            shelfActs.add(
+                ParsedShelfAction(
+                    action = act,
+                    shelfId = if (!o.isNull("shelf_id")) o.optLong("shelf_id", -1L).takeIf { it > 0L } else null,
+                    name = optStr(o, "name"),
+                    emoji = optStr(o, "emoji"),
+                    aiRule = optStr(o, "ai_rule"),
+                    isQuiet = if (!o.isNull("is_quiet")) o.optBoolean("is_quiet") else null
+                )
+            )
+        }
+
+        val moves = mutableListOf<ParsedMoveTaskAction>()
+        val mvArr = json.optJSONArray("move_tasks") ?: JSONArray()
+        for (i in 0 until mvArr.length()) {
+            val o = mvArr.optJSONObject(i) ?: continue
+            val tid = o.optLong("task_id", -1L)
+            if (tid <= 0L) continue
+            moves.add(
+                ParsedMoveTaskAction(
+                    taskId = tid,
+                    targetShelfId = if (!o.isNull("target_shelf_id")) o.optLong("target_shelf_id", -1L).takeIf { it > 0L } else null,
+                    targetShelfName = optStr(o, "target_shelf_name")
+                )
+            )
+        }
+
+        val sprints = mutableListOf<ParsedSprintDraft>()
+        val spArr = json.optJSONArray("create_sprints") ?: JSONArray()
+        for (i in 0 until spArr.length()) {
+            val o = spArr.optJSONObject(i) ?: continue
+            val title = o.optString("task_title", "").trim()
+            if (title.isEmpty()) continue
+            sprints.add(
+                ParsedSprintDraft(
+                    groupName = o.optString("group_name", "Sprint").ifBlank { "Sprint" },
+                    taskTitle = title,
+                    shelfName = optStr(o, "shelf_name"),
+                    category = o.optString("category", "Study").ifBlank { "Study" },
+                    estimatedMinutes = o.optInt("estimated_minutes", 60).coerceIn(1, 480),
+                    durationDays = if (!o.isNull("duration_days")) o.optInt("duration_days", -1).takeIf { it > 0 } else null
+                )
+            )
+        }
+
+        val createList = mutableListOf<ParsedTaskDraft>()
+        val createArr = json.optJSONArray("create_tasks") ?: JSONArray()
+        for (i in 0 until createArr.length()) {
+            val o = createArr.optJSONObject(i) ?: continue
+            val t = o.optString("title").trim()
+            if (t.isEmpty()) continue
+            val bucket = TaskBucket.fromString(o.optString("bucket"))
+            val defMins = if (bucket == TaskBucket.DEEP_TASK) 60 else settings.defaultSparkMinutes
+            createList.add(
+                ParsedTaskDraft(
+                    title = t,
+                    details = o.optString("details", ""),
+                    bucket = bucket,
+                    category = o.optString("category", "General").ifBlank { "General" },
+                    estimatedMinutes = o.optInt("estimated_minutes", defMins).coerceIn(1, 480),
+                    remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
+                    repeatDaily = o.optBoolean("repeat_daily", false),
+                    isCritical = o.optBoolean("is_critical", false)
+                )
+            )
+        }
+
+        return BubbleCommandResult(
+            reply = reply,
+            shelfActions = shelfActs,
+            moveTasks = moves,
+            sprintsToCreate = sprints,
+            tasksToCreate = createList,
+            highlightTitle = optStr(json, "set_highlight_title"),
+            setEnergyMode = optStr(json, "set_energy_mode")?.let {
+                if (it.equals("LOW_ENERGY", true)) EnergyMode.LOW_ENERGY
+                else if (it.equals("NORMAL", true)) EnergyMode.NORMAL else null
+            },
+            setPersonality = optStr(json, "set_personality")?.let { BotPersonality.fromString(it) }
+        )
+    }
+
+    private fun parseBrainSortPlanJson(
+        raw: String,
+        thoughts: List<ParkedThought>,
+        settings: AppSettings
+    ): BrainSortPlan? {
+        val json = extractJsonObject(raw) ?: return null
+        val thoughtMap = thoughts.associateBy { it.id }
+
+        val sugShelves = mutableListOf<ParsedShelfAction>()
+        val shArr = json.optJSONArray("suggested_shelves") ?: JSONArray()
+        for (i in 0 until shArr.length()) {
+            val o = shArr.optJSONObject(i) ?: continue
+            val name = optStr(o, "name") ?: continue
+            sugShelves.add(
+                ParsedShelfAction(
+                    action = o.optString("action", "CREATE").ifBlank { "CREATE" },
+                    name = name,
+                    emoji = optStr(o, "emoji") ?: "📌",
+                    aiRule = optStr(o, "ai_rule") ?: "",
+                    isQuiet = if (!o.isNull("is_quiet")) o.optBoolean("is_quiet", true) else true
+                )
+            )
+        }
+
+        val proposedTasks = mutableListOf<SortProposedTask>()
+        val tArr = json.optJSONArray("proposed_tasks") ?: JSONArray()
+        for (i in 0 until tArr.length()) {
+            val o = tArr.optJSONObject(i) ?: continue
+            val title = o.optString("title", "").trim()
+            if (title.isEmpty()) continue
+            val tid = o.optLong("source_thought_id", -1L)
+            val bucket = TaskBucket.fromString(o.optString("bucket"))
+            val defMins = if (bucket == TaskBucket.DEEP_TASK) 60 else settings.defaultSparkMinutes
+            proposedTasks.add(
+                SortProposedTask(
+                    sourceThoughtId = tid,
+                    originalThought = thoughtMap[tid]?.rawText ?: "",
+                    title = title,
+                    details = o.optString("details", ""),
+                    bucket = bucket,
+                    targetShelfId = if (!o.isNull("target_shelf_id")) o.optLong("target_shelf_id", -1L).takeIf { it > 0L } else null,
+                    suggestedNewShelfName = optStr(o, "suggested_new_shelf_name"),
+                    category = o.optString("category", "General").ifBlank { "General" },
+                    estimatedMinutes = o.optInt("estimated_minutes", defMins).coerceIn(1, 480),
+                    remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
+                    wakeUpAtMillis = parseLocalIso(optStr(o, "wake_up_at_iso")),
+                    repeatDaily = o.optBoolean("repeat_daily", false),
+                    isCritical = o.optBoolean("is_critical", false),
+                    selected = true
+                )
+            )
+        }
+
+        val proposedMems = mutableListOf<SortProposedMemory>()
+        val mArr = json.optJSONArray("proposed_memories") ?: JSONArray()
+        for (i in 0 until mArr.length()) {
+            val o = mArr.optJSONObject(i) ?: continue
+            val c = o.optString("content", "").trim()
+            if (c.isEmpty()) continue
+            proposedMems.add(
+                SortProposedMemory(
+                    sourceThoughtId = o.optLong("source_thought_id", -1L),
+                    content = c,
+                    tag = o.optString("tag", "Observation").ifBlank { "Observation" },
+                    selected = true
+                )
+            )
+        }
+
+        val updList = mutableListOf<ParsedTaskUpdate>()
+        val uArr = json.optJSONArray("update_tasks") ?: JSONArray()
+        for (i in 0 until uArr.length()) {
+            val o = uArr.optJSONObject(i) ?: continue
+            val id = o.optLong("id", -1L)
+            if (id <= 0L) continue
+            updList.add(
+                ParsedTaskUpdate(
+                    id = id,
+                    details = optStr(o, "details"),
+                    remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
+                    repeatDaily = if (!o.isNull("repeat_daily")) o.optBoolean("repeat_daily") else null,
+                    isCritical = if (!o.isNull("is_critical")) o.optBoolean("is_critical") else null
+                )
+            )
+        }
+
+        val discarded = mutableListOf<Long>()
+        val dArr = json.optJSONArray("discarded_thought_ids") ?: JSONArray()
+        for (i in 0 until dArr.length()) dArr.optLong(i, -1L).takeIf { it > 0L }?.let { discarded.add(it) }
+
+        return BrainSortPlan(
+            summary = json.optString("summary", "Sorted ${proposedTasks.size + proposedMems.size} thoughts!"),
+            proposedTasks = proposedTasks,
+            proposedMemories = proposedMems,
+            discardedThoughtIds = discarded,
+            suggestedShelves = sugShelves,
+            updatedTaskIds = updList
         )
     }
 

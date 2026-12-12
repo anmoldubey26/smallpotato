@@ -49,7 +49,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.smallpotato.app.model.AggressiveReminderLevel
 import com.smallpotato.app.model.AiProvider
 import com.smallpotato.app.model.AppSettings
+import com.smallpotato.app.model.BehaviorMetrics
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.ResurfaceSource
 import com.smallpotato.app.model.TokenUsageStats
@@ -70,15 +73,20 @@ import java.util.Locale
 fun SettingsScreen(
     settings: AppSettings,
     patternProfile: UserPatternProfile,
+    behaviorMetrics: BehaviorMetrics,
     tokenUsage: TokenUsageStats,
     fetchedModelsByProvider: Map<AiProvider, List<String>>,
     providerTestMessages: Map<AiProvider, String>,
     testingProvider: AiProvider?,
+    isGeneratingBehaviorReport: Boolean,
     hasNotifPermission: Boolean,
     canExactAlarm: Boolean,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTestProvider: (AiProvider, String) -> Unit,
     onRefreshPatternsNow: () -> Unit,
+    onGeneratePrivateBehaviorReport: () -> Unit,
+    onCopiedMessage: (String) -> Unit,
+    onReplayTutorial: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onTriggerTestCheckIn: () -> Unit,
@@ -89,6 +97,7 @@ fun SettingsScreen(
     onClearCurrentChat: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val reducedMotion = rememberReducedMotion()
     var botNameInput by remember(settings.botName) { mutableStateOf(settings.botName) }
     var customInstrInput by remember(settings.customInstructions) { mutableStateOf(settings.customInstructions) }
@@ -291,29 +300,87 @@ fun SettingsScreen(
             )
         }
 
-        // 3. Adaptive Pattern Learning
-        SettingsSectionCard("3. Adaptive Pattern Learning") {
+        // 3. Adaptive Pattern Learning & Private Brain #2
+        SettingsSectionCard("3. Private Brain #2: Patterns & Habit Mirror") {
             Text(
                 text = "Completed: ${patternProfile.totalCompleted} • Snoozed: ${patternProfile.totalSnoozed}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "🔒 Strictly behavioral & private — zero personal chat text or memories are included in Brain #2 exports.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = patternProfile.learnedSummary.ifBlank {
-                    "Still learning your rhythm! As you chat, complete sparks, or snooze tasks, Small Potato adapts to what motivates you."
+                    "Still learning your rhythm! As you complete tasks, park distractions, or snooze, Small Potato adapts silently."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onRefreshPatternsNow) {
-                Text("Refresh Pattern Summary Now")
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onGeneratePrivateBehaviorReport,
+                    enabled = !isGeneratingBehaviorReport
+                ) {
+                    Text(if (isGeneratingBehaviorReport) "Analyzing..." else "Generate Pattern Report")
+                }
+                if (behaviorMetrics.lastPrivateReport.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(behaviorMetrics.lastPrivateReport))
+                            onCopiedMessage("Copied Private Pattern Report!")
+                        }
+                    ) {
+                        Text("📋 Copy Report")
+                    }
+                }
+                OutlinedButton(onClick = onRefreshPatternsNow) {
+                    Text("Refresh Summary")
+                }
+            }
+
+            if (behaviorMetrics.lastPrivateReport.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = behaviorMetrics.lastPrivateReport,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
         }
 
-        // 4. Voice & Streaming Experience
-        SettingsSectionCard("4. Voice Typing & Chat Streaming") {
+        // 4. Brain Park, Voice, Streaming & Tutorial
+        SettingsSectionCard("4. Brain Park, Voice & App Walkthrough") {
+            SettingsToggleRow(
+                title = "Auto-apply Brain Park sorting",
+                subtitle = "ON = auto-sorts parked thoughts straight onto shelves. OFF = shows a 1-tap Review Card first",
+                checked = settings.autoApplyBrainSort,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(autoApplyBrainSort = v) } }
+            )
+            SettingsToggleRow(
+                title = "Feature Tutorial Walkthrough",
+                subtitle = "Shows the game-style guide explaining new features on update (you can turn off anytime)",
+                checked = settings.tutorialEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(tutorialEnabled = v) } }
+            )
+            OutlinedButton(onClick = onReplayTutorial) {
+                Text("Replay Interactive Walkthrough")
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             SettingsToggleRow(
                 title = "Whisper Voice Recording (via Groq)",
                 subtitle = "Lets you pause & ramble freely without cutoffs (falls back to Android mic if no Groq key)",

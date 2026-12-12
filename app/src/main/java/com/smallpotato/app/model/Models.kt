@@ -177,16 +177,66 @@ data class ChatThread(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+data class LifeShelf(
+    val id: Long = 0L,
+    val name: String,
+    val emoji: String = "📌",
+    val aiRule: String = "",
+    val isQuiet: Boolean = false,
+    val sortOrder: Int = 0,
+    val isDailyRoutineShelf: Boolean = false
+)
+
+data class ParkedThought(
+    val id: Long = 0L,
+    val rawText: String,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val isSorted: Boolean = false
+)
+
+data class SprintRule(
+    val id: Long = 0L,
+    val groupName: String,
+    val taskTitle: String,
+    val shelfId: Long = 1L,
+    val bucket: TaskBucket = TaskBucket.DEEP_TASK,
+    val category: String = "Study",
+    val estimatedMinutes: Int = 60,
+    val startDayMillis: Long = System.currentTimeMillis(),
+    val expiresAtMillis: Long? = null, // null = ongoing routine, set = temporary sprint (e.g. 7-day exam)
+    val isActive: Boolean = true,
+    val completedCount: Int = 0,
+    val missedCount: Int = 0
+)
+
+data class PredictiveChip(
+    val id: String,
+    val sprintId: Long? = null,
+    val label: String,
+    val taskTitle: String,
+    val shelfId: Long,
+    val bucket: TaskBucket,
+    val category: String,
+    val estimatedMinutes: Int,
+    val isMiniRescue: Boolean = false,
+    val badgeText: String = ""
+)
+
 data class TaskItem(
     val id: Long = 0L,
     val title: String,
     val details: String = "",
     val bucket: TaskBucket = TaskBucket.MICRO_SPARK,
+    val shelfId: Long? = null,
     val category: String = "General",
     val estimatedMinutes: Int = 10,
     val remindAtMillis: Long? = null,
+    val wakeUpAtMillis: Long? = null,
     val repeatDaily: Boolean = false,
     val isCritical: Boolean = false,
+    val isDailyHighlight: Boolean = false,
+    val skipReasonTag: String = "",
+    val sprintId: Long? = null,
     val snoozeCount: Int = 0,
     val deepWarmupSent: Boolean = false,
     val deepHalfwaySent: Boolean = false,
@@ -229,6 +279,15 @@ data class UserPatternProfile(
     val totalSnoozed: Int = 0,
     val activeHourCounts: Map<Int, Int> = emptyMap(),
     val messagesSinceLastSynthesis: Int = 0
+)
+
+data class BehaviorMetrics(
+    val completedByHour: Map<Int, Int> = emptyMap(),
+    val snoozedByHour: Map<Int, Int> = emptyMap(),
+    val parkedByHour: Map<Int, Int> = emptyMap(),
+    val skipReasons: Map<String, Int> = emptyMap(),
+    val lastPrivateReport: String = "",
+    val lastReportGeneratedAtMillis: Long = 0L
 )
 
 data class TokenUsageStats(
@@ -279,7 +338,10 @@ data class AppSettings(
     val resurfaceCount: Int = 2,
     val resurfaceSource: ResurfaceSource = ResurfaceSource.BOTH,
     val resurfaceMinAgeDays: Int = 3,
-    val offlineFallbackOnly: Boolean = false
+    val offlineFallbackOnly: Boolean = false,
+    val autoApplyBrainSort: Boolean = true,
+    val tutorialEnabled: Boolean = true,
+    val tutorialSeenVersion: Int = 0
 )
 
 data class ActiveTimerState(

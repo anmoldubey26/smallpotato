@@ -6,6 +6,7 @@ import com.smallpotato.app.model.ActiveTimerState
 import com.smallpotato.app.model.AggressiveReminderLevel
 import com.smallpotato.app.model.AiProvider
 import com.smallpotato.app.model.AppSettings
+import com.smallpotato.app.model.BehaviorMetrics
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.EnergyMode
 import com.smallpotato.app.model.ResurfaceSource
@@ -74,7 +75,10 @@ class PrefsStore(context: Context) {
             resurfaceCount = prefs.getInt(KEY_RESURFACE_COUNT, 2).coerceIn(1, 3),
             resurfaceSource = ResurfaceSource.fromString(prefs.getString(KEY_RESURFACE_SOURCE, null)),
             resurfaceMinAgeDays = prefs.getInt(KEY_RESURFACE_MIN_AGE, 3),
-            offlineFallbackOnly = prefs.getBoolean(KEY_OFFLINE_ONLY, false)
+            offlineFallbackOnly = prefs.getBoolean(KEY_OFFLINE_ONLY, false),
+            autoApplyBrainSort = prefs.getBoolean(KEY_AUTO_APPLY_SORT, true),
+            tutorialEnabled = prefs.getBoolean(KEY_TUTORIAL_ENABLED, true),
+            tutorialSeenVersion = prefs.getInt(KEY_TUTORIAL_SEEN_VER, 0)
         )
     }
 
@@ -117,6 +121,9 @@ class PrefsStore(context: Context) {
             .putString(KEY_RESURFACE_SOURCE, settings.resurfaceSource.name)
             .putInt(KEY_RESURFACE_MIN_AGE, settings.resurfaceMinAgeDays)
             .putBoolean(KEY_OFFLINE_ONLY, settings.offlineFallbackOnly)
+            .putBoolean(KEY_AUTO_APPLY_SORT, settings.autoApplyBrainSort)
+            .putBoolean(KEY_TUTORIAL_ENABLED, settings.tutorialEnabled)
+            .putInt(KEY_TUTORIAL_SEEN_VER, settings.tutorialSeenVersion)
             .apply()
     }
 
@@ -197,6 +204,75 @@ class PrefsStore(context: Context) {
             .putInt(KEY_USAGE_SAVED_CALLS, stats.savedCallsToday)
             .apply()
     }
+
+    fun loadBehaviorMetrics(): BehaviorMetrics {
+        return BehaviorMetrics(
+            completedByHour = decodeIntMap(prefs.getString(KEY_BH_COMPLETED_HR, "")),
+            snoozedByHour = decodeIntMap(prefs.getString(KEY_BH_SNOOZED_HR, "")),
+            parkedByHour = decodeIntMap(prefs.getString(KEY_BH_PARKED_HR, "")),
+            skipReasons = decodeStringMap(prefs.getString(KEY_BH_SKIP_REASONS, "")),
+            lastPrivateReport = prefs.getString(KEY_BH_REPORT, "") ?: "",
+            lastReportGeneratedAtMillis = prefs.getLong(KEY_BH_REPORT_TS, 0L)
+        )
+    }
+
+    fun saveBehaviorMetrics(m: BehaviorMetrics) {
+        prefs.edit()
+            .putString(KEY_BH_COMPLETED_HR, encodeIntMap(m.completedByHour))
+            .putString(KEY_BH_SNOOZED_HR, encodeIntMap(m.snoozedByHour))
+            .putString(KEY_BH_PARKED_HR, encodeIntMap(m.parkedByHour))
+            .putString(KEY_BH_SKIP_REASONS, encodeStringMap(m.skipReasons))
+            .putString(KEY_BH_REPORT, m.lastPrivateReport)
+            .putLong(KEY_BH_REPORT_TS, m.lastReportGeneratedAtMillis)
+            .apply()
+    }
+
+    fun getDismissedChipsToday(): Set<String> {
+        val today = todayDayKey()
+        if (prefs.getString(KEY_DISMISSED_CHIPS_DAY, "") != today) return emptySet()
+        val raw = prefs.getString(KEY_DISMISSED_CHIPS, "") ?: ""
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun dismissChipForToday(chipId: String): Set<String> {
+        val today = todayDayKey()
+        val next = (getDismissedChipsToday() + chipId).sorted()
+        prefs.edit()
+            .putString(KEY_DISMISSED_CHIPS_DAY, today)
+            .putString(KEY_DISMISSED_CHIPS, next.joinToString(","))
+            .apply()
+        return next.toSet()
+    }
+
+    private fun decodeIntMap(raw: String?): Map<Int, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return raw.split(",").mapNotNull { entry ->
+            val parts = entry.split(":")
+            if (parts.size == 2) {
+                val k = parts[0].toIntOrNull()
+                val v = parts[1].toIntOrNull()
+                if (k != null && v != null) k to v else null
+            } else null
+        }.toMap()
+    }
+
+    private fun encodeIntMap(map: Map<Int, Int>): String =
+        map.entries.joinToString(",") { "${it.key}:${it.value}" }
+
+    private fun decodeStringMap(raw: String?): Map<String, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return raw.split(",").mapNotNull { entry ->
+            val parts = entry.split("=")
+            if (parts.size == 2) {
+                val k = parts[0].trim()
+                val v = parts[1].trim().toIntOrNull()
+                if (k.isNotEmpty() && v != null) k to v else null
+            } else null
+        }.toMap()
+    }
+
+    private fun encodeStringMap(map: Map<String, Int>): String =
+        map.entries.joinToString(",") { "${it.key}=${it.value}" }
 
     private fun todayDayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
@@ -286,6 +362,18 @@ class PrefsStore(context: Context) {
         private const val KEY_RESURFACE_SOURCE = "resurface_source"
         private const val KEY_RESURFACE_MIN_AGE = "resurface_min_age"
         private const val KEY_OFFLINE_ONLY = "offline_only"
+        private const val KEY_AUTO_APPLY_SORT = "auto_apply_sort"
+        private const val KEY_TUTORIAL_ENABLED = "tutorial_enabled"
+        private const val KEY_TUTORIAL_SEEN_VER = "tutorial_seen_ver"
+
+        private const val KEY_BH_COMPLETED_HR = "bh_completed_hr"
+        private const val KEY_BH_SNOOZED_HR = "bh_snoozed_hr"
+        private const val KEY_BH_PARKED_HR = "bh_parked_hr"
+        private const val KEY_BH_SKIP_REASONS = "bh_skip_reasons"
+        private const val KEY_BH_REPORT = "bh_report"
+        private const val KEY_BH_REPORT_TS = "bh_report_ts"
+        private const val KEY_DISMISSED_CHIPS_DAY = "dismissed_chips_day"
+        private const val KEY_DISMISSED_CHIPS = "dismissed_chips"
 
         private const val KEY_PATTERN_SUMMARY = "pattern_summary"
         private const val KEY_PATTERN_COMPLETED = "pattern_completed"

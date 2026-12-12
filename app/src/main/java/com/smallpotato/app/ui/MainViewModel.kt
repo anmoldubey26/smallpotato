@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.smallpotato.app.ai.AiRouter
+import com.smallpotato.app.ai.BrainSortPlan
 import com.smallpotato.app.ai.ImageCompressor
 import com.smallpotato.app.ai.LocalParser
 import com.smallpotato.app.ai.OpenAiCompatClient
@@ -16,8 +17,10 @@ import com.smallpotato.app.model.AppSettings
 import com.smallpotato.app.model.BotPersonality
 import com.smallpotato.app.model.ChatMode
 import com.smallpotato.app.model.EnergyMode
+import com.smallpotato.app.model.LifeShelf
 import com.smallpotato.app.model.LoudAlarmItem
 import com.smallpotato.app.model.MemoryItem
+import com.smallpotato.app.model.PredictiveChip
 import com.smallpotato.app.model.Sender
 import com.smallpotato.app.model.TaskBucket
 import com.smallpotato.app.model.TaskItem
@@ -50,12 +53,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val tasks: StateFlow<List<TaskItem>> = repo.tasks
     val memories: StateFlow<List<MemoryItem>> = repo.memories
     val alarms: StateFlow<List<LoudAlarmItem>> = repo.alarms
+    val shelves = repo.shelves
+    val parkedThoughts = repo.parkedThoughts
+    val sprints = repo.sprints
+    val predictiveChips = repo.predictiveChips
+    val behaviorMetrics = repo.behaviorMetrics
     val messages = repo.messages
     val hasOlderMessages = repo.hasOlderMessages
     val settings: StateFlow<AppSettings> = repo.settings
     val patternProfile = repo.patternProfile
     val tokenUsage = repo.tokenUsage
     val timerState: StateFlow<ActiveTimerState> = repo.timerState
+
+    private val _pendingSortPlan = MutableStateFlow<BrainSortPlan?>(null)
+    val pendingSortPlan: StateFlow<BrainSortPlan?> = _pendingSortPlan.asStateFlow()
+
+    private val _isBubbleBusy = MutableStateFlow(false)
+    val isBubbleBusy: StateFlow<Boolean> = _isBubbleBusy.asStateFlow()
+
+    private val _bubbleLastReply = MutableStateFlow<String?>(null)
+    val bubbleLastReply: StateFlow<String?> = _bubbleLastReply.asStateFlow()
+
+    private val _isOrganizing = MutableStateFlow(false)
+    val isOrganizing: StateFlow<Boolean> = _isOrganizing.asStateFlow()
+
+    private val _isGeneratingBehaviorReport = MutableStateFlow(false)
+    val isGeneratingBehaviorReport: StateFlow<Boolean> = _isGeneratingBehaviorReport.asStateFlow()
+
+    private val _forceShowTutorial = MutableStateFlow(false)
+    val forceShowTutorial: StateFlow<Boolean> = _forceShowTutorial.asStateFlow()
 
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
@@ -364,8 +390,168 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dropTask(taskId: Long) = repo.markTaskStatus(taskId, TaskStatus.DROPPED)
+    fun dropTaskWithReason(taskId: Long, reason: String) = repo.markTaskStatus(taskId, TaskStatus.DROPPED, reason)
+    fun snoozeTaskWithReason(taskId: Long, reason: String) {
+        val existing = repo.db.getTaskById(taskId) ?: return
+        repo.recordSnooze(taskId, reason)
+        val nextRemind = (existing.remindAtMillis ?: System.currentTimeMillis()) + 30 * 60_000L
+        repo.updateTask(existing.copy(remindAtMillis = nextRemind, snoozeCount = existing.snoozeCount + 1, skipReasonTag = reason))
+        _statusBanner.value = if (reason.isNotBlank()) "Snoozed ($reason) + logged quietly" else "Snoozed 30m"
+    }
     fun reopenTask(taskId: Long) = repo.markTaskStatus(taskId, TaskStatus.ACTIVE)
     fun deleteTask(taskId: Long) = repo.deleteTask(taskId)
+
+    // ---- Brain Park, Dynamic Shelves, Floating Bubble & Private Brain #2 ----
+
+    fun parkThought(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        repo.addParkedThought(clean)
+        repo.recordLocalTokenSave()
+        _bubbleLastReply.value = "🅿️ Parked! (0 tokens used)"
+        _statusBanner.value = "Parked in Brain Park ✓"
+    }
+
+    fun deleteParkedThought(id: Long) = repo.deleteParkedThought(id)
+
+    fun runBubbleCommand(rawCommand: String) {
+        val clean = rawCommand.trim()
+        if (clean.isEmpty() || _isBubbleBusy.value) return
+        _isBubbleBusy.value = true
+        _bubbleLastReply.value = "Working on your shelves..."
+        viewModelScope.launch {
+            try {
+                val res = AiRouter.processShelfBubbleCommand(
+                    commandText = clean,
+                    settings = repo.settings.value,
+                    shelves = repo.shelves.value,
+                    activeTasks = withContext(Dispatchers.IO) { repo.db.getActiveTasks() },
+                    sprints = repo.sprints.value
+                )
+                repo.applyBubbleCommandResult(res)
+                _bubbleLastReply.value = res.reply
+                _statusBanner.value = res.reply
+            } finally {
+                _isBubbleBusy.value = false
+            }
+        }
+    }
+
+    fun organizeBrainPark() {
+        val thoughts = repo.parkedThoughts.value
+        if (thoughts.isEmpty()) {
+            _statusBanner.value = "Brain Park is empty — nothing to sort!"
+            return
+        }
+        if (_isOrganizing.value) return
+        _isOrganizing.value = true
+        viewModelScope.launch {
+            try {
+                val plan = AiRouter.organizeParkedThoughts(
+                    thoughts = thoughts,
+                    settings = repo.settings.value,
+                    shelves = repo.shelves.value,
+                    activeTasks = withContext(Dispatchers.IO) { repo.db.getActiveTasks() }
+                )
+                if (repo.settings.value.autoApplyBrainSort) {
+                    repo.applyBrainSortPlan(plan)
+                    _statusBanner.value = plan.summary
+                } else {
+                    _pendingSortPlan.value = plan
+                }
+            } finally {
+                _isOrganizing.value = false
+            }
+        }
+    }
+
+    fun updatePendingSortSelection(taskIndex: Int, selected: Boolean) {
+        val cur = _pendingSortPlan.value ?: return
+        val updated = cur.proposedTasks.mapIndexed { idx, item ->
+            if (idx == taskIndex) item.copy(selected = selected) else item
+        }
+        _pendingSortPlan.value = cur.copy(proposedTasks = updated)
+    }
+
+    fun confirmPendingSortPlan() {
+        val plan = _pendingSortPlan.value ?: return
+        _pendingSortPlan.value = null
+        repo.applyBrainSortPlan(plan)
+        _statusBanner.value = plan.summary
+    }
+
+    fun dismissPendingSortPlan() {
+        _pendingSortPlan.value = null
+    }
+
+    fun applyPredictiveChip(chip: PredictiveChip, customMinutes: Int? = null) {
+        repo.applyPredictiveChip(chip, customMinutes)
+        _statusBanner.value = "Added \"${chip.taskTitle}\" ✓"
+    }
+
+    fun dismissPredictiveChip(chipId: String) = repo.dismissPredictiveChip(chipId)
+
+    fun createShelf(name: String, emoji: String, aiRule: String, isQuiet: Boolean) =
+        repo.createShelf(name, emoji, aiRule, isQuiet)
+
+    fun updateShelf(shelf: LifeShelf) = repo.updateShelf(shelf)
+    fun deleteShelf(shelfId: Long) = repo.deleteShelf(shelfId)
+    fun moveTaskToShelf(taskId: Long, shelfId: Long) = repo.moveTaskToShelf(taskId, shelfId)
+    fun setDailyHighlight(taskId: Long) = repo.setDailyHighlight(taskId)
+    fun clearDailyHighlight(taskId: Long) = repo.clearDailyHighlight(taskId)
+
+    fun addSprintRule(
+        groupName: String,
+        taskTitle: String,
+        shelfId: Long,
+        bucket: TaskBucket,
+        category: String,
+        estimatedMinutes: Int,
+        durationDays: Int?
+    ) = repo.addSprintRule(groupName, taskTitle, shelfId, bucket, category, estimatedMinutes, durationDays)
+
+    fun deleteSprintRule(sprintId: Long) = repo.deleteSprintRule(sprintId)
+
+    fun generatePrivateBehaviorReport() {
+        if (_isGeneratingBehaviorReport.value) return
+        _isGeneratingBehaviorReport.value = true
+        viewModelScope.launch {
+            try {
+                val summaryMetrics = repo.buildPrivacySafeMetricsSummary()
+                val res = AiRouter.synthesizePrivateBehaviorReport(summaryMetrics, repo.settings.value)
+                res.onSuccess { (reportText, usage) ->
+                    repo.recordApiUsage(usage.first, usage.second, usage.third)
+                    repo.savePrivateBehaviorReport(reportText)
+                    _statusBanner.value = "Private Behavioral Report updated ✓"
+                }.onFailure { err ->
+                    // Save pure quantitative metrics even offline so user still gets value
+                    val offlineReport = "=== Small Potato Private Behavioral Snapshot (Metrics Only) ===\n\n$summaryMetrics\n\n(Add an online key to generate AI habit coaching commentary.)"
+                    repo.savePrivateBehaviorReport(offlineReport)
+                    _statusBanner.value = "Saved offline metrics snapshot (${err.message})"
+                }
+            } finally {
+                _isGeneratingBehaviorReport.value = false
+            }
+        }
+    }
+
+    fun markTutorialSeen() {
+        _forceShowTutorial.value = false
+        repo.updateSettings { it.copy(tutorialSeenVersion = TUTORIAL_VERSION) }
+    }
+
+    fun replayTutorial() {
+        repo.updateSettings { it.copy(tutorialEnabled = true) }
+        _forceShowTutorial.value = true
+    }
+
+    fun clearBubbleReply() {
+        _bubbleLastReply.value = null
+    }
+
+    companion object {
+        const val TUTORIAL_VERSION = 3
+    }
 
     fun toggleTaskCritical(taskId: Long) {
         val existing = repo.db.getTaskById(taskId) ?: return
