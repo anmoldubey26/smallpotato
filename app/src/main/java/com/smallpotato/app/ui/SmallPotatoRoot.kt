@@ -197,6 +197,7 @@ fun SmallPotatoRoot(
                         onTakeCameraPhoto = onTakeCameraPhoto,
                         onSelectThread = { viewModel.selectThread(it) },
                         onCreateThread = { mode -> viewModel.createThread(mode) },
+                        onRenameThread = { tid, title -> viewModel.renameThread(tid, title) },
                         onDeleteThread = { viewModel.deleteThread(it) },
                         onLoadOlderMessages = { viewModel.loadOlderMessages() },
                         onSwitchPersonality = { viewModel.switchPersonality(it) },
@@ -209,7 +210,7 @@ fun SmallPotatoRoot(
                         onAddTimer5m = { viewModel.addTimerMinutes(5) },
                         onMarkDone = { viewModel.markTaskDone(it) },
                         onQuickAddOffline = { title, bucket, cat, mins ->
-                            viewModel.quickAddOffline(title, bucket, cat, mins, null)
+                            viewModel.quickAddOffline(title, bucket, cat, mins, null, sourceThreadId = currentThreadId)
                         },
                         onSurpriseMe = { viewModel.requestRandomSparksInChat() },
                         onOpenSettings = { onSelectTab(AppTab.SETTINGS) },

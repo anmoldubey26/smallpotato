@@ -135,6 +135,13 @@ class AppRepository(private val appContext: Context) {
         return id
     }
 
+    fun renameThread(threadId: Long, newTitle: String) {
+        val clean = newTitle.trim().take(50)
+        if (clean.isEmpty()) return
+        db.updateThread(threadId, title = clean, touch = false)
+        _threads.value = db.getAllThreads()
+    }
+
     fun deleteThread(threadId: Long) {
         val currentThreads = db.getAllThreads()
         if (currentThreads.size <= 1) {
@@ -930,17 +937,25 @@ class AppRepository(private val appContext: Context) {
         }
 
         val linkedIds = mutableListOf<Long>()
+        val currentShelves = _shelves.value
         result.tasksToCreate.forEach { draft ->
+            val resolvedShelfId = draft.targetShelfId ?: draft.targetShelfName?.let { nm ->
+                currentShelves.firstOrNull {
+                    it.name.equals(nm, ignoreCase = true) || it.name.contains(nm, ignoreCase = true)
+                }?.id
+            }
             val saved = addTask(
                 TaskItem(
                     title = draft.title,
                     details = draft.details,
                     bucket = draft.bucket,
+                    shelfId = resolvedShelfId,
                     category = draft.category,
                     estimatedMinutes = draft.estimatedMinutes,
                     remindAtMillis = draft.remindAtMillis,
                     repeatDaily = draft.repeatDaily,
-                    isCritical = draft.isCritical
+                    isCritical = draft.isCritical,
+                    sourceThreadId = threadId
                 )
             )
             linkedIds.add(saved.id)

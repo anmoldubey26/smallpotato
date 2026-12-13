@@ -92,7 +92,7 @@ enum class ChatMode(val displayName: String, val emoji: String, val instruction:
     PLANNING(
         "Daily Planning",
         "📋",
-        "Focus on structuring the user's day/night routine, breaking big blocks into clear small steps, spotting missing times, and reminding them of real consequences if skipped."
+        "Organize the user's new tasks clearly first (keep distinct items separate), suggest realistic blocks and missing times, and handle old routines or skip consequences gently afterward."
     ),
     MENTAL_CHECK(
         "Mind & Mood",
@@ -243,7 +243,8 @@ data class TaskItem(
     val status: TaskStatus = TaskStatus.ACTIVE,
     val lastNudgedAtMillis: Long? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val completedAtMillis: Long? = null
+    val completedAtMillis: Long? = null,
+    val sourceThreadId: Long? = null
 )
 
 data class LoudAlarmItem(

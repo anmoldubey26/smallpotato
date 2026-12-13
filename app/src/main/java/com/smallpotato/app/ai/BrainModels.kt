@@ -10,6 +10,8 @@ data class ParsedTaskDraft(
     val title: String,
     val details: String = "",
     val bucket: TaskBucket = TaskBucket.MICRO_SPARK,
+    val targetShelfId: Long? = null,
+    val targetShelfName: String? = null,
     val category: String = "General",
     val estimatedMinutes: Int = 10,
     val remindAtMillis: Long? = null,

@@ -143,6 +143,7 @@ object BackupManager {
                         put("lastNudgedAtMillis", t.lastNudgedAtMillis ?: JSONObject.NULL)
                         put("createdAtMillis", t.createdAtMillis)
                         put("completedAtMillis", t.completedAtMillis ?: JSONObject.NULL)
+                        put("sourceThreadId", t.sourceThreadId ?: JSONObject.NULL)
                     })
                 }
             })
@@ -292,7 +293,8 @@ object BackupManager {
                         status = TaskStatus.fromString(o.optString("status")),
                         lastNudgedAtMillis = if (o.isNull("lastNudgedAtMillis")) null else o.optLong("lastNudgedAtMillis"),
                         createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
-                        completedAtMillis = if (o.isNull("completedAtMillis")) null else o.optLong("completedAtMillis")
+                        completedAtMillis = if (o.isNull("completedAtMillis")) null else o.optLong("completedAtMillis"),
+                        sourceThreadId = if (o.isNull("sourceThreadId")) null else o.optLong("sourceThreadId")
                     )
                 )
             }

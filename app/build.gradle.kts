@@ -7,13 +7,14 @@ plugins {
 android {
     namespace = "com.smallpotato.app"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.smallpotato.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "3.0.0"
+        versionCode = 5
+        versionName = "3.1.0"
 
         vectorDrawables {
             useSupportLibrary = true

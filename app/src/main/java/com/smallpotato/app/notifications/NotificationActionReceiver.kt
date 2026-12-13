@@ -46,7 +46,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             patternProfile = pattern,
                             activeTasks = repo.db.getActiveTasks(),
                             memories = repo.db.getAllMemories(),
-                            recentMessages = repo.db.getRecentMessages(tid, 20),
+                            recentMessages = repo.db.getRecentMessages(tid, 40),
+                            shelves = repo.shelves.value,
+                            currentThreadId = tid,
+                            threadLinkedTaskIds = repo.db.getThreadLinkedTaskIds(tid),
+                            earliestUserMessages = repo.db.getEarliestUserMessages(tid, 4),
                             onPartialReply = {}
                         )
                         repo.applyBrainResult(result, tid)

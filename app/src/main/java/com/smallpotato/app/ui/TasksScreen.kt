@@ -92,7 +92,8 @@ import java.util.Date
 import java.util.Locale
 
 private enum class HubFilter {
-    ALL_ACTIVE,
+    TODAY,
+    ALL_TASKS,
     BRAIN_PARK,
     CUSTOM_SHELF,
     ALARMS,
@@ -150,7 +151,7 @@ fun TasksScreen(
 ) {
     val context = LocalContext.current
     val reducedMotion = rememberReducedMotion()
-    var filterMode by remember { mutableStateOf(HubFilter.ALL_ACTIVE) }
+    var filterMode by remember { mutableStateOf(HubFilter.TODAY) }
     var selectedShelfId by remember(shelves) { mutableLongStateOf(shelves.firstOrNull()?.id ?: 1L) }
     var pickedSpark by remember { mutableStateOf<TaskItem?>(null) }
 
@@ -182,17 +183,29 @@ fun TasksScreen(
         tasks.firstOrNull { it.status == TaskStatus.ACTIVE && it.isDailyHighlight }
     }
 
-    val filteredTasks = remember(tasks, filterMode, selectedShelfId, settings.energyMode, quietShelfIds) {
+    val filteredTasks = remember(tasks, filterMode, selectedShelfId, quietShelfIds) {
+        val endOfTodayMillis = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
         tasks.filter { task ->
             when (filterMode) {
                 HubFilter.BRAIN_PARK, HubFilter.ALARMS, HubFilter.MEMORIES -> false
                 HubFilter.DONE -> task.status == TaskStatus.DONE || task.status == TaskStatus.DROPPED
                 HubFilter.CUSTOM_SHELF -> task.status == TaskStatus.ACTIVE && task.shelfId == selectedShelfId
-                HubFilter.ALL_ACTIVE -> {
-                    val isActive = task.status == TaskStatus.ACTIVE
-                    val hideQuiet = settings.energyMode == EnergyMode.LOW_ENERGY &&
-                        task.shelfId != null && quietShelfIds.contains(task.shelfId) && !task.isCritical && !task.isDailyHighlight
-                    isActive && !hideQuiet
+                HubFilter.ALL_TASKS -> task.status == TaskStatus.ACTIVE
+                HubFilter.TODAY -> {
+                    if (task.status != TaskStatus.ACTIVE) {
+                        false
+                    } else if (task.isCritical || task.isDailyHighlight) {
+                        true
+                    } else {
+                        val onQuietShelf = task.shelfId != null && quietShelfIds.contains(task.shelfId)
+                        val isFutureReminder = task.remindAtMillis != null && task.remindAtMillis > endOfTodayMillis
+                        !onQuietShelf && !isFutureReminder
+                    }
                 }
             }
         }
@@ -463,9 +476,14 @@ fun TasksScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
-                    selected = filterMode == HubFilter.ALL_ACTIVE,
-                    onClick = { filterMode = HubFilter.ALL_ACTIVE },
+                    selected = filterMode == HubFilter.TODAY,
+                    onClick = { filterMode = HubFilter.TODAY },
                     label = { Text("All Today") }
+                )
+                FilterChip(
+                    selected = filterMode == HubFilter.ALL_TASKS,
+                    onClick = { filterMode = HubFilter.ALL_TASKS },
+                    label = { Text("All Tasks (${tasks.count { it.status == TaskStatus.ACTIVE }})") }
                 )
                 FilterChip(
                     selected = filterMode == HubFilter.BRAIN_PARK,
@@ -716,7 +734,7 @@ fun TasksScreen(
             },
             onDelete = {
                 onDeleteShelf(sh.id)
-                filterMode = HubFilter.ALL_ACTIVE
+                filterMode = HubFilter.TODAY
                 editingShelf = null
             }
         )

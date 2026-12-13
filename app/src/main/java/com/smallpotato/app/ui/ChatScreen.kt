@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -148,6 +149,7 @@ fun ChatScreen(
     onTakeCameraPhoto: () -> Unit,
     onSelectThread: (Long) -> Unit,
     onCreateThread: (ChatMode) -> Unit,
+    onRenameThread: (Long, String) -> Unit,
     onDeleteThread: (Long) -> Unit,
     onLoadOlderMessages: () -> Unit,
     onSwitchPersonality: (BotPersonality) -> Unit,
@@ -168,6 +170,8 @@ fun ChatScreen(
     var quickAddBucket by remember { mutableStateOf<TaskBucket?>(null) }
     var showPhotoMenu by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
+    var renamingThread by remember { mutableStateOf<ChatThread?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
 
     val isKeyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val reducedMotion = rememberReducedMotion()
@@ -237,16 +241,31 @@ fun ChatScreen(
                                     }
                                 },
                                 badge = {
-                                    if (threads.size > 1) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
-                                            onClick = { onDeleteThread(thread.id) },
+                                            onClick = {
+                                                renamingThread = thread
+                                                renameDraft = thread.title
+                                            },
                                             modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(
-                                                Icons.Rounded.Delete,
-                                                contentDescription = "Delete chat",
-                                                modifier = Modifier.size(16.dp)
+                                                Icons.Rounded.Edit,
+                                                contentDescription = "Rename chat",
+                                                modifier = Modifier.size(15.dp)
                                             )
+                                        }
+                                        if (threads.size > 1) {
+                                            IconButton(
+                                                onClick = { onDeleteThread(thread.id) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Delete,
+                                                    contentDescription = "Delete chat",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -273,13 +292,36 @@ fun ChatScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${currentThread?.mode?.emoji ?: "🥔"} ${settings.botName.ifBlank { "Small Potato" }}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        currentThread?.let {
+                                            renamingThread = it
+                                            renameDraft = it.title
+                                        }
+                                    }
+                                    .padding(vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "${currentThread?.mode?.emoji ?: "🥔"} ${currentThread?.title ?: settings.botName.ifBlank { "Small Potato" }}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (currentThread != null) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Rename chat",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                             Box {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -606,6 +648,49 @@ fun ChatScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showNewChatDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    renamingThread?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingThread = null },
+            title = { Text("Rename Chat") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { if (it.length <= 50) renameDraft = it },
+                    label = { Text("Chat name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val clean = renameDraft.trim()
+                            if (clean.isNotEmpty()) {
+                                onRenameThread(target.id, clean)
+                                renamingThread = null
+                            }
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = renameDraft.trim()
+                        if (clean.isNotEmpty()) {
+                            onRenameThread(target.id, clean)
+                            renamingThread = null
+                        }
+                    },
+                    enabled = renameDraft.trim().isNotEmpty()
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingThread = null }) { Text("Cancel") }
             }
         )
     }

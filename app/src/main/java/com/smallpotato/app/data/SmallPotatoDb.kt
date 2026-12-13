@@ -46,7 +46,8 @@ class SmallPotatoDb(context: Context) :
                 status TEXT NOT NULL DEFAULT 'ACTIVE',
                 last_nudged_at_millis INTEGER,
                 created_at_millis INTEGER NOT NULL,
-                completed_at_millis INTEGER
+                completed_at_millis INTEGER,
+                source_thread_id INTEGER
             )
             """.trimIndent()
         )
@@ -252,6 +253,9 @@ class SmallPotatoDb(context: Context) :
             tryExec(db, "UPDATE tasks SET shelf_id = 2 WHERE shelf_id IS NULL AND repeat_daily = 1")
             tryExec(db, "UPDATE tasks SET shelf_id = 4 WHERE shelf_id IS NULL AND bucket = 'IDEA_VAULT'")
             tryExec(db, "UPDATE tasks SET shelf_id = 1 WHERE shelf_id IS NULL")
+        }
+        if (oldVersion < 6) {
+            tryExec(db, "ALTER TABLE tasks ADD COLUMN source_thread_id INTEGER")
         }
     }
 
@@ -839,6 +843,33 @@ class SmallPotatoDb(context: Context) :
     }
 
     @Synchronized
+    fun getEarliestUserMessages(threadId: Long, limit: Int = 4): List<ChatMessage> {
+        val list = mutableListOf<ChatMessage>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE thread_id = ? AND sender = 'USER' ORDER BY id ASC LIMIT ?",
+            arrayOf(threadId.toString(), limit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) list.add(cursorToMessage(cursor))
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getThreadLinkedTaskIds(threadId: Long): Set<Long> {
+        val ids = LinkedHashSet<Long>()
+        readableDatabase.rawQuery(
+            "SELECT linked_task_ids FROM messages WHERE thread_id = ? AND linked_task_ids != ''",
+            arrayOf(threadId.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val raw = cursor.getString(0) ?: ""
+                raw.split(",").mapNotNull { it.trim().toLongOrNull() }.forEach { ids.add(it) }
+            }
+        }
+        return ids
+    }
+
+    @Synchronized
     fun getMessageCount(threadId: Long): Int {
         readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM messages WHERE thread_id = ?",
@@ -1047,6 +1078,8 @@ class SmallPotatoDb(context: Context) :
             put("created_at_millis", task.createdAtMillis)
             if (task.completedAtMillis != null) put("completed_at_millis", task.completedAtMillis)
             else putNull("completed_at_millis")
+            if (task.sourceThreadId != null) put("source_thread_id", task.sourceThreadId)
+            else putNull("source_thread_id")
         }
     }
 
@@ -1062,6 +1095,7 @@ class SmallPotatoDb(context: Context) :
         val snoozeIdx = cursor.getColumnIndex("snooze_count")
         val nudgedIdx = cursor.getColumnIndexOrThrow("last_nudged_at_millis")
         val completedIdx = cursor.getColumnIndexOrThrow("completed_at_millis")
+        val sourceThreadIdx = cursor.getColumnIndex("source_thread_id")
 
         return TaskItem(
             id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
@@ -1084,12 +1118,13 @@ class SmallPotatoDb(context: Context) :
             status = TaskStatus.fromString(cursor.getString(cursor.getColumnIndexOrThrow("status"))),
             lastNudgedAtMillis = if (cursor.isNull(nudgedIdx)) null else cursor.getLong(nudgedIdx),
             createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
-            completedAtMillis = if (cursor.isNull(completedIdx)) null else cursor.getLong(completedIdx)
+            completedAtMillis = if (cursor.isNull(completedIdx)) null else cursor.getLong(completedIdx),
+            sourceThreadId = if (sourceThreadIdx >= 0 && !cursor.isNull(sourceThreadIdx)) cursor.getLong(sourceThreadIdx) else null
         )
     }
 
     companion object {
         private const val DB_NAME = "small_potato.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
     }
 }

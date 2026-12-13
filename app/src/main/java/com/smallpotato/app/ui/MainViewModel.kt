@@ -171,7 +171,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val pattern = repo.patternProfile.value
                 val activeTasks = withContext(Dispatchers.IO) { repo.db.getActiveTasks() }
                 val allMemories = withContext(Dispatchers.IO) { repo.db.getAllMemories() }
-                val recentMessages = withContext(Dispatchers.IO) { repo.db.getRecentMessages(threadId, 20) }
+                val recentMessages = withContext(Dispatchers.IO) { repo.db.getRecentMessages(threadId, 40) }
+                val earliestUsers = withContext(Dispatchers.IO) { repo.db.getEarliestUserMessages(threadId, 4) }
+                val threadLinkedIds = withContext(Dispatchers.IO) { repo.db.getThreadLinkedTaskIds(threadId) }
 
                 val result = AiRouter.processUserMessageStreaming(
                     userText = text,
@@ -181,6 +183,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeTasks = activeTasks,
                     memories = allMemories,
                     recentMessages = recentMessages,
+                    shelves = repo.shelves.value,
+                    currentThreadId = threadId,
+                    threadLinkedTaskIds = threadLinkedIds,
+                    earliestUserMessages = earliestUsers,
                     onPartialReply = { partial ->
                         _streamingReply.value = partial
                     }
@@ -308,6 +314,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repo.createThread(mode.displayName, mode)
     }
 
+    fun renameThread(threadId: Long, newTitle: String) = repo.renameThread(threadId, newTitle)
+
     fun deleteThread(threadId: Long) = repo.deleteThread(threadId)
 
     fun loadOlderMessages() = repo.loadOlderMessages()
@@ -318,7 +326,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         category: String,
         minutes: Int,
         remindAtMillis: Long?,
-        isCritical: Boolean = false
+        isCritical: Boolean = false,
+        sourceThreadId: Long? = null
     ) {
         val clean = title.trim()
         if (clean.isEmpty()) return
@@ -329,12 +338,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 category = category.ifBlank { "General" },
                 estimatedMinutes = minutes,
                 remindAtMillis = remindAtMillis,
-                isCritical = isCritical
+                isCritical = isCritical,
+                sourceThreadId = sourceThreadId
             )
         )
         repo.addMessage(
             Sender.BOT,
             "🥔 Added \"${saved.title}\" (${saved.bucket.shortLabel} • ${saved.estimatedMinutes}m).",
+            threadId = sourceThreadId ?: repo.currentThreadId.value,
             linkedTaskIds = listOf(saved.id)
         )
     }

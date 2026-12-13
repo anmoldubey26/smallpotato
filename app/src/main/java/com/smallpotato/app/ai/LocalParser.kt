@@ -510,8 +510,11 @@ object LocalParser {
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
+            val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             if (lower.contains("tomorrow")) {
-                target.add(Calendar.DAY_OF_YEAR, 1)
+                if (nowHour !in 0..3 || target.timeInMillis <= System.currentTimeMillis()) {
+                    target.add(Calendar.DAY_OF_YEAR, 1)
+                }
             } else if (target.timeInMillis <= System.currentTimeMillis()) {
                 if (amPm == null && hour in 1..11 && hour + 12 <= 23) {
                     target.set(Calendar.HOUR_OF_DAY, hour + 12)
@@ -523,13 +526,16 @@ object LocalParser {
             return target.timeInMillis
         }
 
-        if (lower.contains("tomorrow")) {
-            return Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, 1)
-                set(Calendar.HOUR_OF_DAY, 10)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-            }.timeInMillis
+        if (lower.contains("tomorrow") || lower.contains("next day")) {
+            val cal = Calendar.getInstance()
+            val nowHour = cal.get(Calendar.HOUR_OF_DAY)
+            if (nowHour !in 0..3) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            cal.set(Calendar.HOUR_OF_DAY, 10)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            return cal.timeInMillis
         }
         return null
     }

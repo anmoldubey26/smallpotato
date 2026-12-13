@@ -50,6 +50,11 @@ object AiRouter {
         "open-mistral-nemo"
     )
 
+    internal data class HistoryWindow(
+        val keptIds: Set<Long>,
+        val pairs: List<Pair<String, String>>
+    )
+
     suspend fun processUserMessageStreaming(
         userText: String,
         chatMode: ChatMode,
@@ -58,6 +63,10 @@ object AiRouter {
         activeTasks: List<TaskItem>,
         memories: List<MemoryItem>,
         recentMessages: List<ChatMessage>,
+        shelves: List<LifeShelf> = emptyList(),
+        currentThreadId: Long? = null,
+        threadLinkedTaskIds: Set<Long> = emptySet(),
+        earliestUserMessages: List<ChatMessage> = emptyList(),
         onPartialReply: (String) -> Unit
     ): BrainResult = withContext(Dispatchers.IO) {
         if (settings.ecoTokenSaver) {
@@ -74,6 +83,7 @@ object AiRouter {
             return@withContext LocalParser.parseOffline(userText, settings, activeTasks, note)
         }
 
+        val historyWindow = buildHistoryWindow(recentMessages, userText, settings.ecoTokenSaver)
         val systemInstruction = buildSystemPrompt(
             userText = userText,
             chatMode = chatMode,
@@ -81,7 +91,12 @@ object AiRouter {
             patternProfile = patternProfile,
             activeTasks = activeTasks,
             memories = memories,
-            recentMessages = recentMessages
+            recentMessages = recentMessages,
+            shelves = shelves,
+            currentThreadId = currentThreadId,
+            threadLinkedTaskIds = threadLinkedTaskIds,
+            earliestUserMessages = earliestUserMessages,
+            keptHistoryIds = historyWindow.keptIds
         )
         val maxOut = maxOutputTokensForMode(chatMode, settings.ecoTokenSaver)
 
@@ -96,7 +111,7 @@ object AiRouter {
             try {
                 val rawOutput = when (provider) {
                     AiProvider.GEMINI -> {
-                        val contents = buildGeminiContents(recentMessages, userText, settings.ecoTokenSaver)
+                        val contents = buildGeminiContents(historyWindow.pairs)
                         GeminiBrain.streamGemini(
                             apiKey = apiKey,
                             model = model,
@@ -112,7 +127,7 @@ object AiRouter {
                         }
                     }
                     AiProvider.GROQ, AiProvider.OPENROUTER, AiProvider.MISTRAL -> {
-                        val msgs = buildOpenAiMessages(systemInstruction, recentMessages, userText, settings.ecoTokenSaver)
+                        val msgs = buildOpenAiMessages(systemInstruction, historyWindow.pairs)
                         OpenAiCompatClient.streamChat(
                             provider = provider,
                             apiKey = apiKey,
@@ -487,8 +502,8 @@ object AiRouter {
 
     private fun maxOutputTokensForMode(chatMode: ChatMode, ecoMode: Boolean): Int = when (chatMode) {
         ChatMode.FREE_CHAT -> if (ecoMode) 950 else 1400
-        ChatMode.PLANNING -> if (ecoMode) 650 else 1000
-        else -> if (ecoMode) 450 else 800
+        ChatMode.PLANNING -> if (ecoMode) 900 else 1200
+        else -> if (ecoMode) 500 else 800
     }
 
     private fun buildSystemPrompt(
@@ -498,13 +513,19 @@ object AiRouter {
         patternProfile: UserPatternProfile,
         activeTasks: List<TaskItem>,
         memories: List<MemoryItem>,
-        recentMessages: List<ChatMessage>
+        recentMessages: List<ChatMessage>,
+        shelves: List<LifeShelf>,
+        currentThreadId: Long?,
+        threadLinkedTaskIds: Set<Long>,
+        earliestUserMessages: List<ChatMessage>,
+        keptHistoryIds: Set<Long>
     ): String {
         val eco = settings.ecoTokenSaver
         val lowerInput = userText.lowercase(Locale.getDefault())
         val keywords = extractKeywords(
             listOf(userText) + recentMessages.takeLast(2).map { it.text }
         )
+        val shelfById = shelves.associateBy { it.id }
 
         val wantsActionSchema = if (!eco) {
             true
@@ -523,32 +544,92 @@ object AiRouter {
             selectedMems.joinToString("\n") { "- [${it.tag}] ${it.content.take(if (eco) 120 else 200)}" }
         }
 
-        val taskLimit = if (!eco) 20 else if (chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK) 6 else 10
-        val selectedTasks = if (includeTasks) selectRelevantTasks(activeTasks, keywords, taskLimit) else emptyList()
+        val wantsFullOrTodayList = lowerInput.contains("all") || lowerInput.contains("list") ||
+            lowerInput.contains("today") || lowerInput.contains("chat") ||
+            lowerInput.contains("task") || lowerInput.contains("bullet") ||
+            lowerInput.contains("summary")
+        val taskLimit = when {
+            !eco -> 28
+            chatMode == ChatMode.PLANNING || wantsFullOrTodayList -> 24
+            chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK -> 8
+            else -> 14
+        }
+        val selectedTasks = if (includeTasks) {
+            selectRelevantTasks(
+                tasks = activeTasks,
+                keywords = keywords,
+                limit = taskLimit,
+                shelfById = shelfById,
+                currentThreadId = currentThreadId,
+                threadLinkedTaskIds = threadLinkedTaskIds,
+                lowerInput = lowerInput
+            )
+        } else emptyList()
+
         val taskSummary = if (!includeTasks) {
             "(omitted in this mode)"
         } else if (selectedTasks.isEmpty()) {
             "None"
         } else {
             val dateFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+            val dayFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
             selectedTasks.joinToString("\n") { t ->
+                val shelf = t.shelfId?.let { shelfById[it] }
+                val shelfName = shelf?.name ?: "Today & Urgent"
+                val shelfTag = if (shelf?.isQuiet == true) "QUIET:$shelfName" else shelfName
+                val inThisChat = isTaskFromCurrentThread(t, currentThreadId, threadLinkedTaskIds)
+                val originTag = if (inThisChat) "THIS_CHAT" else "OTHER"
                 val rem = t.remindAtMillis?.let { dateFmt.format(Date(it)) } ?: "-"
+                val createdDay = dayFmt.format(Date(t.createdAtMillis))
                 val flags = buildString {
                     if (t.repeatDaily) append(",D")
                     if (t.isCritical) append(",!")
+                    if (t.isDailyHighlight) append(",*")
                 }
                 val titleMatched = keywords.any { kw -> t.title.contains(kw, ignoreCase = true) }
                 val det = if ((!eco || titleMatched) && t.details.isNotBlank()) {
                     " | ${t.details.replace("\n", "; ").take(90)}"
                 } else ""
-                "- ${t.id}|${t.bucket.name}|${t.title}(${t.estimatedMinutes}m,$rem$flags)$det"
+                "- ${t.id}|$originTag|$shelfTag|${t.bucket.name}|${t.title}(${t.estimatedMinutes}m,cr=$createdDay,rem=$rem$flags)$det"
             }
+        }
+
+        // Preserve earliest user turns if they scrolled past the sliding chat window
+        val latestUserMsgId = recentMessages.lastOrNull {
+            it.sender == Sender.USER && it.text.trim() == userText.trim()
+        }?.id
+        val allOrderedUsers = (earliestUserMessages + recentMessages.filter { it.sender == Sender.USER })
+            .distinctBy { it.id }
+            .sortedBy { it.id }
+        val unkeptOpeningUsers = allOrderedUsers
+            .filter { it.id !in keptHistoryIds && it.id != latestUserMsgId && it.text.isNotBlank() }
+            .take(4)
+        val anchorBlock = if (unkeptOpeningUsers.isEmpty()) "" else {
+            var remainingBudget = 850
+            val lines = mutableListOf<String>()
+            unkeptOpeningUsers.forEachIndexed { idx, msg ->
+                if (remainingBudget > 40) {
+                    val snippet = msg.text.trim().replace("\n", " ").take(minOf(320, remainingBudget))
+                    lines.add("${idx + 1}. \"$snippet\"")
+                    remainingBudget -= snippet.length
+                }
+            }
+            if (lines.isEmpty()) "" else "\nOpening user texts earlier in THIS chat (chronological):\n${lines.joinToString("\n")}"
         }
 
         val customBlock = if (settings.customInstructions.isNotBlank()) {
             "\nCustom rules: ${settings.customInstructions.trim().take(280)}"
         } else ""
-        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault()).format(Date())
+        val calNow = Calendar.getInstance()
+        val nowHour = calNow.get(Calendar.HOUR_OF_DAY)
+        val todayCalLabel = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.getDefault()).format(calNow.time)
+        val nextCal = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        val nextCalLabel = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.getDefault()).format(nextCal.time)
+        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault()).format(calNow.time)
+
+        val lateNightHint = if (nowHour in 0..4) {
+            "\nLate-night clock rule (00:00-04:59): Before sleep, \"tomorrow\" or \"next day\" usually means upcoming daytime on $todayCalLabel (after waking up), NOT $nextCalLabel. Schedule/label the explicit date carefully and briefly check if ambiguous."
+        } else ""
         val consequenceLine = if (settings.consequenceMotivationEnabled) {
             "If stalling, point out 1 realistic consequence + a 2m start."
         } else ""
@@ -558,15 +639,20 @@ object AiRouter {
             ${settings.personality.promptStyle}
             Name: ${settings.botName}. Mode: ${chatMode.displayName} (${chatMode.instruction})$customBlock
             Rules:
-            - Chat naturally like ChatGPT/a friend. Voice-typers mix words ("night routine" vs "night tasks")—merge with `update_tasks` using existing `id`, never duplicate.
-            - Use `alarms_to_set` for loud ringing alarms ("ring alarm in Xm"/"at 11pm"). $consequenceLine
+            - Chat naturally like ChatGPT/a friend.
+            - Thread & shelf isolation: Tasks are tagged `THIS_CHAT` vs `OTHER` and `QUIET:<shelf>`. If asked for tasks "from this chat only" or what the USER mentioned in this chat, ONLY use THIS chat's messages (including Opening user texts) and `THIS_CHAT` tasks—NEVER pull `OTHER` tasks (like old games, courses, or older routines).
+            - Today filter: When asked for "today's tasks", exclude `QUIET:...` shelves (long-term ideas/wishlist/future) and future-dated tasks unless asked for long-term/all.
+            - Fresh dump first: When the user shares new tasks, organize THEIR new items first before nagging about older routines or memories.
+            - Keep distinct tasks separate: Only merge voice-typo repeats of the SAME routine ("night routine" vs "night tasks") via `update_tasks`. NEVER merge separate tasks (e.g. different study subjects or distinct errands) when listed separately or requested individually.
+            - Save honesty: NEVER write "Want me to save these?" if you already output `create_tasks` in `<app_actions>`. If creating now, confirm "Saved:"; if asking first, omit `create_tasks` until they reply yes.
+            - Alarms: Use `alarms_to_set` for loud ringing alarms ("ring alarm in Xm"/"at 11pm"). $consequenceLine$lateNightHint
         """.trimIndent()
 
         val actionRef = if (wantsActionSchema) {
             """
 
             If running app actions, end with `<app_actions>{...}</app_actions>` (omit unused keys; skip tag on plain chat):
-            {"set_energy_mode":"LOW_ENERGY|NORMAL","set_personality":"POTATO_PAL|GOGGINS_MODE|PLAYFUL_COACH|CHILL_GENTLE|SHORT_PUNCHY|CHAOS_POTATO","set_aggressive_level":"OFF|CRITICAL_ONLY|ALL_ACTIVE","suggested_thread_title":"2-4 words","save_memories":[{"content":"","tag":"Observation|Feeling|Idea|Preference|Life"}],"create_tasks":[{"title":"","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":"yyyy-MM-ddTHH:mm:ss","repeat_daily":false,"is_critical":false}],"update_tasks":[{"id":1,"title":null,"details":"","remind_at_iso":null,"repeat_daily":null,"is_critical":null}],"complete_task_ids":[],"drop_task_ids":[],"alarms_to_set":[{"label":"","in_minutes":10,"at_iso":null,"repeat_daily":false}],"start_timer":{"task_id":null,"title":"","minutes":10}}
+            {"set_energy_mode":"LOW_ENERGY|NORMAL","set_personality":"POTATO_PAL|GOGGINS_MODE|PLAYFUL_COACH|CHILL_GENTLE|SHORT_PUNCHY|CHAOS_POTATO","set_aggressive_level":"OFF|CRITICAL_ONLY|ALL_ACTIVE","suggested_thread_title":"2-4 words","save_memories":[{"content":"","tag":"Observation|Feeling|Idea|Preference|Life"}],"create_tasks":[{"title":"","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","shelf":"Today & Urgent|Daily Routines|Next 15-30 Days|Random Ideas|Buy & Wishlist","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":"yyyy-MM-ddTHH:mm:ss","repeat_daily":false,"is_critical":false}],"update_tasks":[{"id":1,"title":null,"details":"","remind_at_iso":null,"repeat_daily":null,"is_critical":null}],"complete_task_ids":[],"drop_task_ids":[],"alarms_to_set":[{"label":"","in_minutes":10,"at_iso":null,"repeat_daily":false}],"start_timer":{"task_id":null,"title":"","minutes":10}}
             """.trimIndent()
         } else ""
 
@@ -574,7 +660,7 @@ object AiRouter {
 
         return """
             $prefix
-            Now: $nowStr | Energy:${settings.energyMode.name} | Aggr:${settings.aggressiveLevel.name}$profileNote
+            Now: $nowStr | Energy:${settings.energyMode.name} | Aggr:${settings.aggressiveLevel.name}$profileNote$anchorBlock
             Memories:
             $memorySummary
             Tasks:
@@ -616,23 +702,54 @@ object AiRouter {
         }.take(limit)
     }
 
-    private fun selectRelevantTasks(tasks: List<TaskItem>, keywords: Set<String>, limit: Int): List<TaskItem> {
+    private fun isTaskFromCurrentThread(
+        task: TaskItem,
+        currentThreadId: Long?,
+        threadLinkedTaskIds: Set<Long>
+    ): Boolean {
+        if (currentThreadId == null) return false
+        return task.sourceThreadId == currentThreadId ||
+            (task.sourceThreadId == null && threadLinkedTaskIds.contains(task.id))
+    }
+
+    internal fun selectRelevantTasks(
+        tasks: List<TaskItem>,
+        keywords: Set<String>,
+        limit: Int,
+        shelfById: Map<Long, LifeShelf> = emptyMap(),
+        currentThreadId: Long? = null,
+        threadLinkedTaskIds: Set<Long> = emptySet(),
+        lowerInput: String = ""
+    ): List<TaskItem> {
         if (tasks.size <= limit) return tasks
         val soonCutoff = System.currentTimeMillis() + 48 * 3600_000L
+        val asksIdeasOrFuture = lowerInput.contains("idea") || lowerInput.contains("long term") ||
+            lowerInput.contains("long-term") || lowerInput.contains("wishlist") ||
+            lowerInput.contains("buy") || lowerInput.contains("future") ||
+            lowerInput.contains("next month") || lowerInput.contains("someday") ||
+            lowerInput.contains("everything")
+
         return tasks.sortedByDescending { t ->
             var score = 0
+            val inThisChat = isTaskFromCurrentThread(t, currentThreadId, threadLinkedTaskIds)
+            val isQuietShelf = t.shelfId?.let { shelfById[it]?.isQuiet } == true
+
+            if (inThisChat) score += 120
             if (keywords.any { t.title.contains(it, ignoreCase = true) || t.details.contains(it, ignoreCase = true) }) score += 50
+            if (t.isDailyHighlight) score += 40
+            if (t.remindAtMillis != null && t.remindAtMillis <= soonCutoff) score += 25
             if (t.isCritical) score += 20
-            if (t.remindAtMillis != null && t.remindAtMillis <= soonCutoff) score += 15
             if (t.repeatDaily) score += 10
+            if (isQuietShelf && !asksIdeasOrFuture && !inThisChat && !t.isCritical && !t.isDailyHighlight) {
+                score -= 50
+            }
             score
         }.take(limit)
     }
 
-    private fun buildGeminiContents(recentMessages: List<ChatMessage>, latestUserText: String, ecoMode: Boolean): JSONArray {
-        val merged = buildHistoryPairs(recentMessages, latestUserText, ecoMode)
+    private fun buildGeminiContents(historyPairs: List<Pair<String, String>>): JSONArray {
         return JSONArray().apply {
-            merged.forEach { (role, text) ->
+            historyPairs.forEach { (role, text) ->
                 val geminiRole = if (role == "assistant") "model" else "user"
                 put(
                     JSONObject().apply {
@@ -646,45 +763,47 @@ object AiRouter {
 
     private fun buildOpenAiMessages(
         systemInstruction: String,
-        recentMessages: List<ChatMessage>,
-        latestUserText: String,
-        ecoMode: Boolean
+        historyPairs: List<Pair<String, String>>
     ): JSONArray {
         val arr = JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", systemInstruction))
-        val merged = buildHistoryPairs(recentMessages, latestUserText, ecoMode)
-        merged.forEach { (role, text) ->
+        historyPairs.forEach { (role, text) ->
             arr.put(JSONObject().put("role", role).put("content", text))
         }
         return arr
     }
 
-    private fun buildHistoryPairs(recentMessages: List<ChatMessage>, latestUserText: String, ecoMode: Boolean): List<Pair<String, String>> {
-        val maxTurns = if (ecoMode) 8 else 14
-        val totalCharBudget = if (ecoMode) 2600 else 6500
+    internal fun buildHistoryWindow(recentMessages: List<ChatMessage>, latestUserText: String, ecoMode: Boolean): HistoryWindow {
+        val maxTurns = if (ecoMode) 16 else 24
+        val totalCharBudget = if (ecoMode) 4200 else 8500
         val candidateHistory = recentMessages.dropLastWhile {
             it.sender == Sender.USER && it.text.trim() == latestUserText.trim()
         }.takeLast(maxTurns)
 
-        // Keep newest turns within character budget so long chats don't explode TPM
+        // Keep newest turns within character budget, trimming verbose older bot replies before user dumps
         val kept = ArrayList<Pair<String, String>>()
+        val keptIds = LinkedHashSet<Long>()
         var usedChars = latestUserText.trim().length
         for (i in candidateHistory.indices.reversed()) {
             val msg = candidateHistory[i]
             val role = if (msg.sender == Sender.USER) "user" else "assistant"
             val rawClean = msg.text.trim()
             if (rawClean.isEmpty()) continue
+            if (i == 0 && msg.sender == Sender.BOT && candidateHistory.size > 1 &&
+                rawClean.contains("mode ready", ignoreCase = true)
+            ) continue
             val isVeryRecent = i >= candidateHistory.size - 2
             val maxTurnChars = when {
-                !ecoMode -> 900
+                !ecoMode -> if (role == "user") 1200 else 900
+                role == "user" -> if (isVeryRecent) 750 else 450
                 isVeryRecent -> 550
-                role == "assistant" -> 220
-                else -> 280
+                else -> 180
             }
             val clipped = if (rawClean.length > maxTurnChars) rawClean.take(maxTurnChars) + "…" else rawClean
             if (kept.isNotEmpty() && usedChars + clipped.length > totalCharBudget) break
             usedChars += clipped.length
             kept.add(0, role to clipped)
+            if (msg.id > 0L) keptIds.add(msg.id)
         }
 
         val merged = mutableListOf<Pair<String, String>>()
@@ -705,7 +824,7 @@ object AiRouter {
         } else {
             merged.add("user" to latestUserText.trim())
         }
-        return merged
+        return HistoryWindow(keptIds = keptIds, pairs = merged)
     }
 
     private fun stripTrailingActionsForPreview(raw: String): String {
@@ -776,6 +895,8 @@ object AiRouter {
                     title = t,
                     details = o.optString("details", ""),
                     bucket = bucket,
+                    targetShelfId = if (!o.isNull("shelf_id")) o.optLong("shelf_id", -1L).takeIf { it > 0L } else null,
+                    targetShelfName = optStr(o, "shelf"),
                     category = o.optString("category", "General").ifBlank { "General" },
                     estimatedMinutes = o.optInt("estimated_minutes", defMins).coerceIn(1, 480),
                     remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
@@ -1160,6 +1281,8 @@ object AiRouter {
                     title = t,
                     details = o.optString("details", ""),
                     bucket = bucket,
+                    targetShelfId = if (!o.isNull("shelf_id")) o.optLong("shelf_id", -1L).takeIf { it > 0L } else null,
+                    targetShelfName = optStr(o, "shelf"),
                     category = o.optString("category", "General").ifBlank { "General" },
                     estimatedMinutes = o.optInt("estimated_minutes", defMins).coerceIn(1, 480),
                     remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
