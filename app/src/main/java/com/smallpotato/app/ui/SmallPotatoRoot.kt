@@ -240,6 +240,7 @@ fun SmallPotatoRoot(
                         onSnoozeTaskWithReason = { id, r -> viewModel.snoozeTaskWithReason(id, r) },
                         onReopenTask = { viewModel.reopenTask(it) },
                         onDeleteTask = { viewModel.deleteTask(it) },
+                        onUpdateTask = { viewModel.editTask(it) },
                         onToggleCritical = { viewModel.toggleTaskCritical(it) },
                         onSetDailyHighlight = { viewModel.setDailyHighlight(it) },
                         onMoveTaskToShelf = { tid, sid -> viewModel.moveTaskToShelf(tid, sid) },

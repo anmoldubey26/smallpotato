@@ -569,6 +569,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repo.updateTask(existing.copy(isCritical = !existing.isCritical))
     }
 
+    fun editTask(updated: TaskItem) {
+        repo.updateTask(updated)
+        _statusBanner.value = "Updated \"${updated.title}\" ✓"
+    }
+
     fun rescheduleTask(taskId: Long, remindAtMillis: Long?) {
         val existing = repo.db.getTaskById(taskId) ?: return
         repo.updateTask(

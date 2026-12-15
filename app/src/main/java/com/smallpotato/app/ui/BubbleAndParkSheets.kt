@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,10 +44,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.smallpotato.app.ai.BrainSortPlan
 import com.smallpotato.app.model.LifeShelf
 import com.smallpotato.app.model.TaskBucket
+import com.smallpotato.app.model.TaskItem
 
 @Composable
 fun FloatingBubbleDialog(
@@ -269,6 +272,8 @@ fun BrainSortReviewDialog(
 fun ShelfEditorDialog(
     initialShelf: LifeShelf?,
     canDelete: Boolean,
+    shelfTasks: List<TaskItem> = emptyList(),
+    onEditTask: ((TaskItem) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (name: String, emoji: String, aiRule: String, isQuiet: Boolean) -> Unit,
     onDelete: (() -> Unit)? = null
@@ -283,7 +288,12 @@ fun ShelfEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initialShelf == null) "New Custom Shelf" else "Edit Shelf") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -304,8 +314,10 @@ fun ShelfEditorDialog(
                     onValueChange = { aiRule = it },
                     label = { Text("What should AI put here? (1-line rule)") },
                     placeholder = { Text("e.g. Art supplies & sketching ideas") },
+                    singleLine = false,
                     minLines = 2,
                     maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -323,6 +335,59 @@ fun ShelfEditorDialog(
                     }
                     Switch(checked = isQuiet, onCheckedChange = { isQuiet = it })
                 }
+                if (initialShelf != null && onEditTask != null) {
+                    HorizontalDivider()
+                    Text(
+                        text = "Tasks on this shelf (${shelfTasks.size}) — tap to edit",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (shelfTasks.isEmpty()) {
+                        Text(
+                            text = "No active tasks on this shelf yet.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        shelfTasks.forEach { task ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onEditTask(task) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = task.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${task.bucket.shortLabel} • ${task.category} • ${task.estimatedMinutes}m",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit task",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (initialShelf != null && canDelete && onDelete != null) {
                     TextButton(onClick = onDelete) {
                         Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -336,6 +401,154 @@ fun ShelfEditorDialog(
             Button(
                 onClick = { onSave(name.trim(), emoji, aiRule.trim(), isQuiet) },
                 enabled = name.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun EditTaskDialog(
+    task: TaskItem,
+    shelves: List<LifeShelf>,
+    onDismiss: () -> Unit,
+    onSave: (TaskItem) -> Unit,
+    onDelete: () -> Unit
+) {
+    var title by remember(task.id) { mutableStateOf(task.title) }
+    var details by remember(task.id) { mutableStateOf(task.details) }
+    var bucket by remember(task.id) { mutableStateOf(task.bucket) }
+    var category by remember(task.id) { mutableStateOf(task.category.ifBlank { "General" }) }
+    var mins by remember(task.id) { mutableStateOf(task.estimatedMinutes) }
+    var shelfId by remember(task.id) { mutableStateOf(task.shelfId ?: shelves.firstOrNull()?.id) }
+    var isCritical by remember(task.id) { mutableStateOf(task.isCritical) }
+    var repeatDaily by remember(task.id) { mutableStateOf(task.repeatDaily) }
+
+    val categories = remember(task.category) {
+        (listOf("General", "Study", "Drawing", "Music", "Life", "Health") + listOfNotNull(task.category.takeIf { it.isNotBlank() })).distinct()
+    }
+    val minuteChoices = remember(task.estimatedMinutes) {
+        (listOf(5, 10, 15, 20, 30, 45, 60, 90, 120) + task.estimatedMinutes).distinct().sorted()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("✏️ Edit Task") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Task Title") },
+                    singleLine = false,
+                    maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = details,
+                    onValueChange = { details = it },
+                    label = { Text("Notes / Details (optional)") },
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Type:", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TaskBucket.entries.forEach { b ->
+                        FilterChip(selected = bucket == b, onClick = { bucket = b }, label = { Text(b.shortLabel) })
+                    }
+                }
+
+                Text("Category:", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+                    }
+                }
+
+                Text("Duration:", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    minuteChoices.forEach { m ->
+                        FilterChip(selected = mins == m, onClick = { mins = m }, label = { Text("${m}m") })
+                    }
+                }
+
+                Text("Shelf:", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    shelves.forEach { sh ->
+                        FilterChip(
+                            selected = shelfId == sh.id,
+                            onClick = { shelfId = sh.id },
+                            label = { Text("${sh.emoji} ${sh.name}") }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = isCritical,
+                        onClick = { isCritical = !isCritical },
+                        label = { Text("🔥 Must-Do") }
+                    )
+                    FilterChip(
+                        selected = repeatDaily,
+                        onClick = { repeatDaily = !repeatDaily },
+                        label = { Text("🔁 Repeat Daily") }
+                    )
+                }
+
+                TextButton(onClick = onDelete) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete Task", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanTitle = title.trim()
+                    if (cleanTitle.isNotEmpty()) {
+                        onSave(
+                            task.copy(
+                                title = cleanTitle,
+                                details = details.trim(),
+                                bucket = bucket,
+                                category = category,
+                                estimatedMinutes = mins.coerceIn(1, 480),
+                                shelfId = shelfId,
+                                isCritical = isCritical,
+                                repeatDaily = repeatDaily
+                            )
+                        )
+                    }
+                },
+                enabled = title.trim().isNotEmpty()
             ) {
                 Text("Save")
             }

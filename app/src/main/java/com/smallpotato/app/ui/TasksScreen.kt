@@ -124,6 +124,7 @@ fun TasksScreen(
     onSnoozeTaskWithReason: (Long, String) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onUpdateTask: (TaskItem) -> Unit,
     onToggleCritical: (Long) -> Unit,
     onSetDailyHighlight: (Long) -> Unit,
     onMoveTaskToShelf: (Long, Long) -> Unit,
@@ -163,6 +164,7 @@ fun TasksScreen(
     var showAddSprintDialog by remember { mutableStateOf(false) }
     var editingShelf by remember { mutableStateOf<LifeShelf?>(null) }
     var creatingShelf by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<TaskItem?>(null) }
 
     var showBubbleDialog by remember { mutableStateOf(false) }
     var bubbleStartInPark by remember { mutableStateOf(true) }
@@ -657,6 +659,7 @@ fun TasksScreen(
                                     onSnooze = { pendingReasonPrompt = task.id to false },
                                     onReopen = { onReopenTask(task.id) },
                                     onDelete = { onDeleteTask(task.id) },
+                                    onEdit = { editingTask = task },
                                     onToggleCritical = { onToggleCritical(task.id) },
                                     onSetHighlight = { onSetDailyHighlight(task.id) },
                                     onMoveToShelf = { destId -> onMoveTaskToShelf(task.id, destId) },
@@ -726,9 +729,14 @@ fun TasksScreen(
     }
 
     editingShelf?.let { sh ->
+        val currentShelfTasks = remember(tasks, sh.id) {
+            tasks.filter { it.status == TaskStatus.ACTIVE && it.shelfId == sh.id }
+        }
         ShelfEditorDialog(
             initialShelf = sh,
             canDelete = shelves.size > 1,
+            shelfTasks = currentShelfTasks,
+            onEditTask = { task -> editingTask = task },
             onDismiss = { editingShelf = null },
             onSave = { name, emoji, rule, quiet ->
                 onUpdateShelf(sh.copy(name = name, emoji = emoji, aiRule = rule, isQuiet = quiet))
@@ -738,6 +746,22 @@ fun TasksScreen(
                 onDeleteShelf(sh.id)
                 filterMode = HubFilter.TODAY
                 editingShelf = null
+            }
+        )
+    }
+
+    editingTask?.let { taskToEdit ->
+        EditTaskDialog(
+            task = taskToEdit,
+            shelves = shelves,
+            onDismiss = { editingTask = null },
+            onSave = { updated ->
+                onUpdateTask(updated)
+                editingTask = null
+            },
+            onDelete = {
+                onDeleteTask(taskToEdit.id)
+                editingTask = null
             }
         )
     }
@@ -982,6 +1006,7 @@ private fun TaskCard(
     onSnooze: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
+    onEdit: () -> Unit,
     onToggleCritical: () -> Unit,
     onSetHighlight: () -> Unit,
     onMoveToShelf: (Long) -> Unit,
@@ -1065,6 +1090,12 @@ private fun TaskCard(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    TextButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Edit", style = MaterialTheme.typography.labelSmall)
+                    }
+
                     TextButton(onClick = onSetHighlight, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                         Icon(
                             Icons.Rounded.Star,
