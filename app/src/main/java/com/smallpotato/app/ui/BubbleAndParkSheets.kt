@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.smallpotato.app.ai.BrainSortPlan
 import com.smallpotato.app.model.LifeShelf
@@ -103,8 +105,10 @@ fun FloatingBubbleDialog(
                                 else "e.g. make a Sketching shelf..."
                             )
                         },
+                        singleLine = false,
                         minLines = 2,
                         maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(

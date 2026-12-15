@@ -88,7 +88,9 @@ class AppRepository(private val appContext: Context) {
     val timerState: StateFlow<ActiveTimerState> = _timerState.asStateFlow()
 
     init {
+        rolloverPastIncompleteTasks()
         rebuildPredictiveChips()
+        ReminderScheduler.reschedulePeriodicAlarms(appContext)
     }
 
     private fun resolveInitialThreadId(): Long {
@@ -98,6 +100,7 @@ class AppRepository(private val appContext: Context) {
     }
 
     fun refreshAll() {
+        rolloverIncompleteTasksToToday(appContext, db, _settings.value)
         _threads.value = db.getAllThreads()
         val tid = resolveInitialThreadId()
         _currentThreadId.value = tid
@@ -118,6 +121,14 @@ class AppRepository(private val appContext: Context) {
         _timerState.value = prefs.loadActiveTimer()
         rebuildPredictiveChips()
         SmallPotatoWidgetProvider.refreshAllWidgets(appContext)
+    }
+
+    fun rolloverPastIncompleteTasks() {
+        if (rolloverIncompleteTasksToToday(appContext, db, _settings.value)) {
+            _tasks.value = db.getAllTasks()
+            rebuildPredictiveChips()
+            SmallPotatoWidgetProvider.refreshAllWidgets(appContext)
+        }
     }
 
     fun selectThread(threadId: Long) {
@@ -1028,6 +1039,66 @@ class AppRepository(private val appContext: Context) {
             return instance ?: synchronized(this) {
                 instance ?: AppRepository(context.applicationContext).also { instance = it }
             }
+        }
+
+        /**
+         * Rolls any incomplete (ACTIVE) task whose scheduled date is from a previous calendar day
+         * forward to today at the same time-of-day, updating in-place with zero duplicates.
+         */
+        fun rolloverIncompleteTasksToToday(
+            context: Context,
+            db: SmallPotatoDb,
+            settings: AppSettings
+        ): Boolean {
+            val todayStart = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val startOfTodayMillis = todayStart.timeInMillis
+            var changed = false
+
+            for (task in db.getActiveTasks()) {
+                val oldRemind = task.remindAtMillis
+                val oldWake = task.wakeUpAtMillis
+                val remindPastDay = oldRemind != null && oldRemind < startOfTodayMillis
+                val wakePastDay = oldWake != null && oldWake < startOfTodayMillis
+                if (!remindPastDay && !wakePastDay) continue
+
+                val newRemind = if (remindPastDay && oldRemind != null) {
+                    shiftMillisToDay(oldRemind, todayStart)
+                } else {
+                    oldRemind
+                }
+                val newWake = if (wakePastDay && oldWake != null) {
+                    shiftMillisToDay(oldWake, todayStart)
+                } else {
+                    oldWake
+                }
+
+                val updated = task.copy(
+                    status = TaskStatus.ACTIVE,
+                    remindAtMillis = newRemind,
+                    wakeUpAtMillis = newWake,
+                    deepWarmupSent = if (remindPastDay) false else task.deepWarmupSent,
+                    deepHalfwaySent = if (remindPastDay) false else task.deepHalfwaySent
+                )
+                db.updateTask(updated)
+                ReminderScheduler.scheduleTaskReminders(context, updated, settings)
+                changed = true
+            }
+            return changed
+        }
+
+        private fun shiftMillisToDay(sourceMillis: Long, targetDayCal: Calendar): Long {
+            val src = Calendar.getInstance().apply { timeInMillis = sourceMillis }
+            return (targetDayCal.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, src.get(Calendar.HOUR_OF_DAY))
+                set(Calendar.MINUTE, src.get(Calendar.MINUTE))
+                set(Calendar.SECOND, src.get(Calendar.SECOND))
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
         }
     }
 }

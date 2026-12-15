@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
@@ -72,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.smallpotato.app.ai.BrainSortPlan
 import com.smallpotato.app.model.AppSettings
@@ -228,7 +230,7 @@ fun TasksScreen(
                 ExtendedFloatingActionButton(
                     onClick = {
                         onClearBubbleReply()
-                        bubbleStartInPark = false
+                        bubbleStartInPark = true
                         showBubbleDialog = true
                     },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -944,8 +946,10 @@ private fun AddMemoryDialog(
                     value = content,
                     onValueChange = { content = it },
                     label = { Text("What should Small Potato remember?") },
+                    singleLine = false,
                     minLines = 2,
                     maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(

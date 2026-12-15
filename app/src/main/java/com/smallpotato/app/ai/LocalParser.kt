@@ -474,7 +474,25 @@ object LocalParser {
         return if (bucket == TaskBucket.DEEP_TASK) 60 else defaultSpark
     }
 
-    private fun extractReminderMillis(lower: String): Long? {
+    private fun normalizeRelativeTimeWords(lower: String): String {
+        return lower
+            .replace(Regex("\\bin\\s+half\\s+(?:an\\s+|a\\s+)?hour\\b"), "in 30 mins")
+            .replace(Regex("\\bin\\s+(?:an|a)\\s+(hour|hr|minute|min)\\b"), "in 1 $1")
+            .replace(Regex("\\bin\\s+one\\s+"), "in 1 ")
+            .replace(Regex("\\bin\\s+two\\s+"), "in 2 ")
+            .replace(Regex("\\bin\\s+three\\s+"), "in 3 ")
+            .replace(Regex("\\bin\\s+four\\s+"), "in 4 ")
+            .replace(Regex("\\bin\\s+five\\s+"), "in 5 ")
+            .replace(Regex("\\bin\\s+six\\s+"), "in 6 ")
+            .replace(Regex("\\bin\\s+ten\\s+"), "in 10 ")
+            .replace(Regex("\\bin\\s+fifteen\\s+"), "in 15 ")
+            .replace(Regex("\\bin\\s+twenty\\s+"), "in 20 ")
+            .replace(Regex("\\bin\\s+thirty\\s+"), "in 30 ")
+    }
+
+    private fun extractReminderMillis(rawLower: String): Long? {
+        if (rawLower.contains("ago") || rawLower.contains("yesterday")) return null
+        val lower = normalizeRelativeTimeWords(rawLower)
         val now = Calendar.getInstance()
         val relMin = Pattern.compile("\\bin\\s+(\\d+)\\s*(?:min|mins|minute|minutes|m)\\b").matcher(lower)
         if (relMin.find()) {
@@ -511,7 +529,9 @@ object LocalParser {
                 set(Calendar.MILLISECOND, 0)
             }
             val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            if (lower.contains("tomorrow")) {
+            if (lower.contains("next week")) {
+                target.add(Calendar.DAY_OF_YEAR, 7)
+            } else if (lower.contains("tomorrow")) {
                 if (nowHour !in 0..3 || target.timeInMillis <= System.currentTimeMillis()) {
                     target.add(Calendar.DAY_OF_YEAR, 1)
                 }
@@ -524,6 +544,34 @@ object LocalParser {
                 }
             }
             return target.timeInMillis
+        }
+
+        if (lower.contains("next week")) {
+            return Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, 7)
+                set(Calendar.HOUR_OF_DAY, 10)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+            }.timeInMillis
+        }
+
+        if (lower.contains("this evening") || lower.contains("tonight") ||
+            lower.contains("this afternoon") || lower.contains("this morning")
+        ) {
+            val defaultHour = when {
+                lower.contains("this morning") -> 9
+                lower.contains("this afternoon") -> 15
+                lower.contains("this evening") -> 18
+                else -> 20
+            }
+            return Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, defaultHour)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }.timeInMillis
         }
 
         if (lower.contains("tomorrow") || lower.contains("next day")) {

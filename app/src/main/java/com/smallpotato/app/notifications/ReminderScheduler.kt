@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.smallpotato.app.data.AppRepository
 import com.smallpotato.app.data.PrefsStore
 import com.smallpotato.app.data.SmallPotatoDb
 import com.smallpotato.app.model.AppSettings
@@ -24,6 +25,7 @@ object ReminderScheduler {
     private const val REQ_TIMER_BACKUP = 600_000
     private const val REQ_LOUD_ALARM_BASE = 700_000
     private const val REQ_AGGRESSIVE_BASE = 800_000
+    private const val REQ_MIDNIGHT_ROLLOVER = 900_000
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -34,6 +36,7 @@ object ReminderScheduler {
     fun rescheduleAll(context: Context) {
         val settings = PrefsStore(context).loadSettings()
         val db = SmallPotatoDb(context)
+        AppRepository.rolloverIncompleteTasksToToday(context, db, settings)
         db.getActiveTasks().forEach { task ->
             scheduleTaskReminders(context, task, settings)
         }
@@ -72,6 +75,12 @@ object ReminderScheduler {
                     }
                 }
             }
+        }
+
+        val rolloverPi = buildMidnightRolloverPendingIntent(context)
+        cancelPending(am, rolloverPi)
+        nextOccurrenceOfTime("00:01")?.let { midnightTrigger ->
+            setSafeAlarm(am, context, midnightTrigger, rolloverPi)
         }
     }
 
@@ -289,6 +298,13 @@ object ReminderScheduler {
             putExtra(AlarmReceiver.EXTRA_SLOT_INDEX, dayOfWeek)
         }
         return PendingIntent.getBroadcast(context, REQ_RESURFACE_BASE + dayOfWeek, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun buildMidnightRolloverPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_MIDNIGHT_ROLLOVER
+        }
+        return PendingIntent.getBroadcast(context, REQ_MIDNIGHT_ROLLOVER, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun nextOccurrenceOfTime(hhmm: String): Long? {

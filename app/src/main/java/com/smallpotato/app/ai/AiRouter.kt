@@ -605,12 +605,14 @@ object AiRouter {
             .filter { it.id !in keptHistoryIds && it.id != latestUserMsgId && it.text.isNotBlank() }
             .take(4)
         val anchorBlock = if (unkeptOpeningUsers.isEmpty()) "" else {
+            val anchorTimeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
             var remainingBudget = 850
             val lines = mutableListOf<String>()
             unkeptOpeningUsers.forEachIndexed { idx, msg ->
                 if (remainingBudget > 40) {
+                    val tsPrefix = if (msg.createdAtMillis > 0L) "[${anchorTimeFmt.format(Date(msg.createdAtMillis))}] " else ""
                     val snippet = msg.text.trim().replace("\n", " ").take(minOf(320, remainingBudget))
-                    lines.add("${idx + 1}. \"$snippet\"")
+                    lines.add("${idx + 1}. $tsPrefix\"$snippet\"")
                     remainingBudget -= snippet.length
                 }
             }
@@ -622,10 +624,23 @@ object AiRouter {
         } else ""
         val calNow = Calendar.getInstance()
         val nowHour = calNow.get(Calendar.HOUR_OF_DAY)
-        val todayCalLabel = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.getDefault()).format(calNow.time)
+        val dayPeriod = when (nowHour) {
+            in 0..4 -> "late night"
+            in 5..11 -> "morning"
+            in 12..16 -> "afternoon"
+            in 17..20 -> "evening"
+            else -> "night"
+        }
+        val yestCal = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
         val nextCal = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
-        val nextCalLabel = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.getDefault()).format(nextCal.time)
-        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.getDefault()).format(calNow.time)
+        val nextWeekCal = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 7) }
+        val dayLabelFmt = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.getDefault())
+        val yestCalLabel = dayLabelFmt.format(yestCal.time)
+        val todayCalLabel = dayLabelFmt.format(calNow.time)
+        val nextCalLabel = dayLabelFmt.format(nextCal.time)
+        val nextWeekLabel = dayLabelFmt.format(nextWeekCal.time)
+        val tzOffset = SimpleDateFormat("ZZZZ", Locale.getDefault()).format(calNow.time)
+        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss (EEEE)", Locale.getDefault()).format(calNow.time)
 
         val lateNightHint = if (nowHour in 0..4) {
             "\nLate-night clock rule (00:00-04:59): Before sleep, \"tomorrow\" or \"next day\" usually means upcoming daytime on $todayCalLabel (after waking up), NOT $nextCalLabel. Schedule/label the explicit date carefully and briefly check if ambiguous."
@@ -640,6 +655,7 @@ object AiRouter {
             Name: ${settings.botName}. Mode: ${chatMode.displayName} (${chatMode.instruction})$customBlock
             Rules:
             - Chat naturally like ChatGPT/a friend.
+            - Real-time clock awareness: Always resolve relative time phrases ("today", "tomorrow", "yesterday", "this evening", "tonight", "next week", "in 2 hours", "an hour ago") against the live Now timestamp & calendar dates below, and message timestamps `[MM-dd HH:mm]` in chat history. Never rely on stale dates.
             - Thread & shelf isolation: Tasks are tagged `THIS_CHAT` vs `OTHER` and `QUIET:<shelf>`. If asked for tasks "from this chat only" or what the USER mentioned in this chat, ONLY use THIS chat's messages (including Opening user texts) and `THIS_CHAT` tasks—NEVER pull `OTHER` tasks (like old games, courses, or older routines).
             - Today filter: When asked for "today's tasks", exclude `QUIET:...` shelves (long-term ideas/wishlist/future) and future-dated tasks unless asked for long-term/all.
             - Fresh dump first: When the user shares new tasks, organize THEIR new items first before nagging about older routines or memories.
@@ -660,7 +676,8 @@ object AiRouter {
 
         return """
             $prefix
-            Now: $nowStr | Energy:${settings.energyMode.name} | Aggr:${settings.aggressiveLevel.name}$profileNote$anchorBlock
+            Now: $nowStr [$tzOffset • $dayPeriod] | Yesterday=$yestCalLabel | Today=$todayCalLabel | Tomorrow=$nextCalLabel | NextWeek=$nextWeekLabel
+            State: Energy=${settings.energyMode.name} | Aggr=${settings.aggressiveLevel.name}$profileNote$anchorBlock
             Memories:
             $memorySummary
             Tasks:
@@ -783,6 +800,7 @@ object AiRouter {
         // Keep newest turns within character budget, trimming verbose older bot replies before user dumps
         val kept = ArrayList<Pair<String, String>>()
         val keptIds = LinkedHashSet<Long>()
+        val msgTimeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
         var usedChars = latestUserText.trim().length
         for (i in candidateHistory.indices.reversed()) {
             val msg = candidateHistory[i]
@@ -799,7 +817,9 @@ object AiRouter {
                 isVeryRecent -> 550
                 else -> 180
             }
-            val clipped = if (rawClean.length > maxTurnChars) rawClean.take(maxTurnChars) + "…" else rawClean
+            val clippedBody = if (rawClean.length > maxTurnChars) rawClean.take(maxTurnChars) + "…" else rawClean
+            val tsTag = if (msg.createdAtMillis > 0L) "[${msgTimeFmt.format(Date(msg.createdAtMillis))}] " else ""
+            val clipped = "$tsTag$clippedBody"
             if (kept.isNotEmpty() && usedChars + clipped.length > totalCharBudget) break
             usedChars += clipped.length
             kept.add(0, role to clipped)

@@ -283,6 +283,12 @@ class AlarmReceiver : BroadcastReceiver() {
                         memList.forEach { repo.db.markMemoryReferenced(it.id) }
                         repo.refreshAll()
                     }
+
+                    ACTION_MIDNIGHT_ROLLOVER -> {
+                        AppRepository.rolloverIncompleteTasksToToday(context, repo.db, settings)
+                        repo.refreshAll()
+                        ReminderScheduler.reschedulePeriodicAlarms(context)
+                    }
                 }
             } finally {
                 pendingResult.finish()
@@ -297,6 +303,7 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_CHECKIN = "com.smallpotato.app.ALARM_CHECKIN"
         const val ACTION_RESURFACE = "com.smallpotato.app.ALARM_RESURFACE"
         const val ACTION_TIMER_BACKUP = "com.smallpotato.app.ALARM_TIMER_BACKUP"
+        const val ACTION_MIDNIGHT_ROLLOVER = "com.smallpotato.app.ALARM_MIDNIGHT_ROLLOVER"
 
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_ALARM_ID = "alarm_id"

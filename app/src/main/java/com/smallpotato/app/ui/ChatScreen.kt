@@ -758,12 +758,10 @@ private fun ChatComposerBar(
                     value = draftText,
                     onValueChange = onDraftChange,
                     placeholder = { Text("Text ${botName.ifBlank { "Small Potato" }} anything...") },
-                    maxLines = 4,
+                    singleLine = false,
+                    maxLines = 6,
                     shape = RoundedCornerShape(22.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = { if (draftText.isNotBlank()) onSend() }
-                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     modifier = Modifier.weight(1f)
                 )
 
@@ -1043,7 +1041,9 @@ fun QuickOfflineTaskDialog(
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("What's on your mind?") },
-                    singleLine = true,
+                    singleLine = false,
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
