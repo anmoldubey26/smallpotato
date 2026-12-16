@@ -323,6 +323,15 @@ class PrefsStore(context: Context) {
         prefs.edit().putLong(KEY_WIDGET_SPARK_ID, id).apply()
     }
 
+    fun savePendingCameraPath(path: String?) {
+        prefs.edit().apply {
+            if (path.isNullOrBlank()) remove(KEY_PENDING_CAMERA_PATH)
+            else putString(KEY_PENDING_CAMERA_PATH, path)
+        }.apply()
+    }
+
+    fun getPendingCameraPath(): String? = prefs.getString(KEY_PENDING_CAMERA_PATH, null)
+
     companion object {
         private const val KEY_BOT_NAME = "bot_name"
         private const val KEY_PRIMARY_PROVIDER = "primary_provider"
@@ -388,6 +397,7 @@ class PrefsStore(context: Context) {
         private const val KEY_TIMER_END = "timer_end"
         private const val KEY_TIMER_TOTAL = "timer_total"
         private const val KEY_WIDGET_SPARK_ID = "widget_spark_id"
+        private const val KEY_PENDING_CAMERA_PATH = "pending_camera_path"
 
         private const val KEY_USAGE_DAY = "usage_day"
         private const val KEY_USAGE_REQUESTS = "usage_requests"

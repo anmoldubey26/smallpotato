@@ -127,6 +127,7 @@ fun TasksScreen(
     onUpdateTask: (TaskItem) -> Unit,
     onToggleCritical: (Long) -> Unit,
     onSetDailyHighlight: (Long) -> Unit,
+    onClearDailyHighlight: (Long) -> Unit,
     onMoveTaskToShelf: (Long, Long) -> Unit,
     onReschedule: (Long, Long?) -> Unit,
     onConvertToSpark: (Long) -> Unit,
@@ -306,16 +307,36 @@ fun TasksScreen(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (dailyHighlight != null) {
+                                Modifier.clickable { onClearDailyHighlight(dailyHighlight.id) }
+                            } else Modifier
+                        )
                         .animateContentSize(tween(if (reducedMotion) 0 else PotatoMotion.DURATION_NORMAL, easing = PotatoMotion.EaseOut))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         if (dailyHighlight != null) {
-                            Text(
-                                text = "⭐ TODAY'S 1 HIGHLIGHT",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "⭐ TODAY'S 1 HIGHLIGHT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                TextButton(
+                                    onClick = { onClearDailyHighlight(dailyHighlight.id) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Unhighlight", Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Unhighlight", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                             Text(
                                 text = dailyHighlight.title,
                                 style = MaterialTheme.typography.titleMedium,
@@ -661,7 +682,10 @@ fun TasksScreen(
                                     onDelete = { onDeleteTask(task.id) },
                                     onEdit = { editingTask = task },
                                     onToggleCritical = { onToggleCritical(task.id) },
-                                    onSetHighlight = { onSetDailyHighlight(task.id) },
+                                    onSetHighlight = {
+                                        if (task.isDailyHighlight) onClearDailyHighlight(task.id)
+                                        else onSetDailyHighlight(task.id)
+                                    },
                                     onMoveToShelf = { destId -> onMoveTaskToShelf(task.id, destId) },
                                     onMakeSpark = { onConvertToSpark(task.id) },
                                     onPickTime = {

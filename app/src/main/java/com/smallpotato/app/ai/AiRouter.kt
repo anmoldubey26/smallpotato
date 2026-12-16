@@ -197,17 +197,26 @@ object AiRouter {
             <app_actions>{"create_tasks":[{"title":"...","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":null,"repeat_daily":false,"is_critical":false}],"save_memories":[]}</app_actions>
         """.trimIndent()
 
-        // Try Gemini Vision -> Groq Qwen Vision -> OpenRouter Vision
+        // Try Gemini Vision -> Groq Llama 4 Vision -> OpenRouter Vision
         val visionAttempts = mutableListOf<Triple<AiProvider, String, String>>()
         if (settings.geminiApiKey.isNotBlank()) {
-            visionAttempts.add(Triple(AiProvider.GEMINI, settings.geminiModel.ifBlank { "gemini-3.5-flash-lite" }, settings.geminiApiKey))
-            visionAttempts.add(Triple(AiProvider.GEMINI, "gemini-2.5-flash", settings.geminiApiKey))
+            linkedSetOf(
+                settings.geminiModel.ifBlank { "gemini-2.5-flash" },
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash"
+            ).forEach { m ->
+                visionAttempts.add(Triple(AiProvider.GEMINI, m, settings.geminiApiKey))
+            }
         }
         if (settings.groqApiKey.isNotBlank()) {
-            visionAttempts.add(Triple(AiProvider.GROQ, "qwen/qwen3.8-27b", settings.groqApiKey))
+            visionAttempts.add(Triple(AiProvider.GROQ, "meta-llama/llama-4-scout-17b-16e-instruct", settings.groqApiKey))
+            visionAttempts.add(Triple(AiProvider.GROQ, "meta-llama/llama-4-maverick-17b-128e-instruct", settings.groqApiKey))
         }
         if (settings.openRouterApiKey.isNotBlank()) {
-            visionAttempts.add(Triple(AiProvider.OPENROUTER, settings.openRouterModel, settings.openRouterApiKey))
+            linkedSetOf(settings.openRouterModel, "openrouter/free").forEach { m ->
+                if (m.isNotBlank()) visionAttempts.add(Triple(AiProvider.OPENROUTER, m, settings.openRouterApiKey))
+            }
         }
 
         if (visionAttempts.isEmpty()) {
@@ -250,6 +259,9 @@ object AiRouter {
                         cachedTokens = cTok
                     )
                 }
+            } catch (e: ProviderHttpException) {
+                recordFailureCooldown(prov, model, e)
+                lastErr = e.message
             } catch (e: Exception) {
                 lastErr = e.message
             }

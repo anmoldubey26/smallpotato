@@ -3,12 +3,15 @@ package com.smallpotato.app
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Toast
@@ -30,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.smallpotato.app.data.PrefsStore
 import com.smallpotato.app.notifications.NotificationHelper
 import com.smallpotato.app.notifications.ReminderScheduler
 import com.smallpotato.app.ui.AppTab
@@ -37,6 +41,7 @@ import com.smallpotato.app.ui.MainViewModel
 import com.smallpotato.app.ui.SmallPotatoRoot
 import com.smallpotato.app.ui.theme.SmallPotatoTheme
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,7 +51,6 @@ class MainActivity : ComponentActivity() {
     private val openModeState = mutableStateOf<String?>(null)
     private var mediaRecorder: MediaRecorder? = null
     private var currentAudioFile: File? = null
-    private var pendingCameraFile: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -208,15 +212,48 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val cameraPhotoLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.TakePicture()
-                ) { success ->
-                    val file = pendingCameraFile
-                    pendingCameraFile = null
-                    if (success && file != null && file.exists()) {
-                        viewModel.scanNotebookPhoto(Uri.fromFile(file), draftText.trim())
-                        draftText = ""
-                    } else {
-                        file?.delete()
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { activityResult ->
+                    val prefsStore = PrefsStore(this@MainActivity)
+                    val savedPath = prefsStore.getPendingCameraPath()
+                    prefsStore.savePendingCameraPath(null)
+                    val file = savedPath?.let { File(it) }
+
+                    when {
+                        file != null && file.exists() && file.length() > 0L -> {
+                            viewModel.scanNotebookPhoto(Uri.fromFile(file), draftText.trim())
+                            draftText = ""
+                        }
+                        activityResult.resultCode == Activity.RESULT_OK && activityResult.data?.data != null -> {
+                            file?.delete()
+                            viewModel.scanNotebookPhoto(activityResult.data!!.data!!, draftText.trim())
+                            draftText = ""
+                        }
+                        activityResult.resultCode == Activity.RESULT_OK -> {
+                            @Suppress("DEPRECATION")
+                            val thumb = activityResult.data?.extras?.get("data") as? Bitmap
+                            if (thumb != null) {
+                                val targetFile = file ?: File(
+                                    File(filesDir, "captured").apply { mkdirs() },
+                                    "note_${System.currentTimeMillis()}.jpg"
+                                )
+                                FileOutputStream(targetFile).use { fos ->
+                                    thumb.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                                }
+                                viewModel.scanNotebookPhoto(Uri.fromFile(targetFile), draftText.trim())
+                                draftText = ""
+                            } else {
+                                file?.delete()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Camera didn't save the image — try Gallery instead!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        else -> {
+                            file?.delete()
+                        }
                     }
                 }
 
@@ -320,16 +357,46 @@ class MainActivity : ComponentActivity() {
                     },
                     onTakeCameraPhoto = {
                         try {
-                            val dir = File(cacheDir, "camera").apply { mkdirs() }
+                            val dir = File(filesDir, "captured").apply { mkdirs() }
                             val file = File(dir, "note_${System.currentTimeMillis()}.jpg")
-                            pendingCameraFile = file
-                            val uri = FileProvider.getUriForFile(
+                            val contentUri = FileProvider.getUriForFile(
                                 this@MainActivity,
                                 "$packageName.fileprovider",
                                 file
                             )
-                            cameraPhotoLauncher.launch(uri)
+                            val captureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                                putExtra(MediaStore.EXTRA_OUTPUT, contentUri)
+                                clipData = ClipData.newRawUri("photo", contentUri)
+                                addFlags(
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
+                            @Suppress("DEPRECATION")
+                            val camApps = packageManager.queryIntentActivities(captureIntent, 0)
+                            if (camApps.isEmpty() && captureIntent.resolveActivity(packageManager) == null) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "No camera app found — try Gallery instead!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                camApps.forEach { resInfo ->
+                                    try {
+                                        grantUriPermission(
+                                            resInfo.activityInfo.packageName,
+                                            contentUri,
+                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                PrefsStore(this@MainActivity).savePendingCameraPath(file.absolutePath)
+                                cameraPhotoLauncher.launch(captureIntent)
+                            }
                         } catch (_: Exception) {
+                            PrefsStore(this@MainActivity).savePendingCameraPath(null)
                             Toast.makeText(
                                 this@MainActivity,
                                 "Camera unavailable — try Gallery instead!",

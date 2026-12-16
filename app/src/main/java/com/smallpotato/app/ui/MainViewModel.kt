@@ -262,7 +262,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val compressed = withContext(Dispatchers.IO) {
-                    ImageCompressor.compressUriToBase64Jpeg(appContext, uri)
+                    try {
+                        ImageCompressor.compressUriToBase64Jpeg(appContext, uri)
+                    } finally {
+                        if (uri.scheme.equals("file", ignoreCase = true)) {
+                            uri.path?.let { path ->
+                                val f = File(path)
+                                val capturedDir = File(appContext.filesDir, "captured")
+                                if (f.parentFile?.absolutePath == capturedDir.absolutePath) {
+                                    f.delete()
+                                }
+                            }
+                        }
+                    }
                 }
                 if (compressed.isFailure) {
                     repo.addMessage(

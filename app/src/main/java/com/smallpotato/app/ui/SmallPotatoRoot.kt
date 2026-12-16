@@ -243,6 +243,7 @@ fun SmallPotatoRoot(
                         onUpdateTask = { viewModel.editTask(it) },
                         onToggleCritical = { viewModel.toggleTaskCritical(it) },
                         onSetDailyHighlight = { viewModel.setDailyHighlight(it) },
+                        onClearDailyHighlight = { viewModel.clearDailyHighlight(it) },
                         onMoveTaskToShelf = { tid, sid -> viewModel.moveTaskToShelf(tid, sid) },
                         onReschedule = { id, millis -> viewModel.rescheduleTask(id, millis) },
                         onConvertToSpark = { viewModel.convertToSpark(it) },
