@@ -160,15 +160,6 @@ class AlarmReceiver : BroadcastReceiver() {
                         val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
                         val task = repo.db.getTaskById(taskId) ?: return@launch
                         if (task.status != TaskStatus.ACTIVE) return@launch
-                        val nowMs = System.currentTimeMillis()
-                        if (phase == PHASE_MAIN && !task.repeatDaily &&
-                            task.lastNudgedAtMillis != null && nowMs - task.lastNudgedAtMillis < 15 * 60_000L
-                        ) {
-                            return@launch
-                        }
-                        if (phase != PHASE_MAIN && !task.isCritical && ReminderScheduler.isInsideQuietHours(settings)) {
-                            return@launch
-                        }
                         if (settings.aggressiveLevel == AggressiveReminderLevel.OFF) return@launch
                         if (settings.aggressiveLevel == AggressiveReminderLevel.CRITICAL_ONLY && !task.isCritical) return@launch
                         if (ReminderScheduler.isInsideQuietHours(settings)) {
