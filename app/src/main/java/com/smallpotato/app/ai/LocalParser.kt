@@ -79,7 +79,11 @@ object LocalParser {
         }
 
         val remindAt = extractReminderMillis(lower)
-        if ((lower.contains("alarm") || lower.startsWith("ring ")) && remindAt != null) {
+        val negatedAlarm = lower.contains("don't add") || lower.contains("dont add") ||
+            lower.contains("not an alarm") || lower.contains("no alarm") ||
+            lower.contains("just a notification") || lower.contains("just notification") ||
+            lower.contains("just a reminder") || lower.contains("just reminder")
+        if (!negatedAlarm && (lower.contains("alarm") || lower.startsWith("ring ")) && remindAt != null) {
             val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
             val label = cleanTitle(text, lower)
             return BrainResult(
@@ -160,7 +164,11 @@ object LocalParser {
 
         // 2. Loud alarm offline shortcut ("ring an alarm in 10 mins", "set alarm for 11pm")
         val remindAt = extractReminderMillis(lower)
-        if ((lower.contains("alarm") || lower.contains("ring ")) && remindAt != null) {
+        val negatedAlarm = lower.contains("don't add") || lower.contains("dont add") ||
+            lower.contains("not an alarm") || lower.contains("no alarm") ||
+            lower.contains("just a notification") || lower.contains("just notification") ||
+            lower.contains("just a reminder") || lower.contains("just reminder")
+        if (!negatedAlarm && (lower.contains("alarm") || lower.contains("ring ")) && remindAt != null) {
             val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
             val label = cleanTitle(text, lower)
             return BrainResult(
@@ -199,18 +207,22 @@ object LocalParser {
             lower.contains("stressed") || lower.contains("anxious") || lower.contains("overwhelmed") ||
             lower.contains("unmotivated") || lower.contains("sad") || lower.contains("lonely") ||
             lower.contains("burned out") || lower.contains("burnt out") ||
-            lower.contains("can't focus") || lower.contains("cant focus") || lower.contains("stuck")
+            lower.contains("can't focus") || lower.contains("cant focus") || lower.contains("stuck") ||
+            lower.contains("procrastinating") || lower.contains("scared to")
         if (isMentalHealthOrFeeling && remindAt == null) {
-            val memory = ParsedMemoryDraft(content = text.take(160), tag = "Feeling")
+            val gentleVariants = listOf(
+                "Thank you for telling me instead of holding it all inside. You don't have to force a huge session right now—want to break it into one tiny 2-minute step, or just take a breather?",
+                "I hear how heavy that feels right now. Let's shrink the pressure: no full routine needed—what's the smallest, warmest first move you could stand?",
+                "Totally valid to feel friction around this. Pick just one tiny 2-minute setup step (or pause for 10 mins guilt-free)—no need to fight the whole task at once."
+            )
             val reply = if (settings.personality == BotPersonality.GOGGINS_MODE) {
                 "Your mind is trying to take the easy exit because things feel heavy. That feeling isn't a stop sign—pick ONE 5-minute action right now just to prove you don't quit."
             } else {
-                "Thank you for telling me instead of holding it all inside. You don't have to force a huge session right now—want to talk through what's weighing on you, or keep things gentle?"
+                gentleVariants[kotlin.math.abs(text.hashCode()) % gentleVariants.size]
             }
             return BrainResult(
                 reply = friendTone(settings.personality, reply, fallbackNote),
                 setEnergyMode = energySwitch,
-                memoriesToSave = listOf(memory),
                 usedFallback = true
             )
         }
@@ -286,21 +298,28 @@ object LocalParser {
             )
         }
 
-        val hasActionCue = remindAt != null || isDailyRoutine || lower.contains("remind") ||
+        val isConversationalPlea = lower.startsWith("help me") || lower.startsWith("bro") ||
+            lower.startsWith("what") || lower.startsWith("tell me") || lower.startsWith("which ") ||
+            lower.startsWith("complete ") || (text.length < 12 && remindAt == null)
+
+        val hasActionCue = !isConversationalPlea && (remindAt != null || isDailyRoutine || lower.contains("remind") ||
             lower.contains("need to ") || lower.contains("have to ") || lower.contains("10 min") ||
             lower.contains("10m") || lower.contains("study") || lower.contains("guitar") ||
             lower.contains("draw") || lower.contains("practice") || lower.contains("clean") ||
-            lower.contains("start ")
+            lower.contains("start "))
 
         if (!hasActionCue) {
+            val shouldSaveMemory = !isConversationalPlea && text.length >= 25 &&
+                !lower.contains("which model") && !lower.contains("what did you")
+            val replyText = if (shouldSaveMemory) {
+                "Noted that quietly in your memory vault so your head can let it go for now. Tell me more whenever you want!"
+            } else {
+                "I'm here with you in offline mode—give me a concrete task/time (like 'remind me at 7 am for Minoxidil') or check your online API key in Settings to chat freely!"
+            }
             return BrainResult(
-                reply = friendTone(
-                    settings.personality,
-                    "Saved that thought into your memory vault so your brain can let it go for now. Tell me more if you want!",
-                    fallbackNote
-                ),
+                reply = friendTone(settings.personality, replyText, fallbackNote),
                 setEnergyMode = energySwitch,
-                memoriesToSave = listOf(ParsedMemoryDraft(content = text.take(180), tag = "Observation")),
+                memoriesToSave = if (shouldSaveMemory) listOf(ParsedMemoryDraft(content = text.take(180), tag = "Observation")) else emptyList(),
                 usedFallback = true
             )
         }
@@ -354,12 +373,16 @@ object LocalParser {
         consequencesEnabled: Boolean = true
     ): String {
         val title = task?.title ?: "that task"
+        val hourNow = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val consequenceTail = if (consequencesEnabled) {
             when (personality) {
                 BotPersonality.GOGGINS_MODE ->
                     " If you blow this off right now, you're just reinforcing the lazy habit and making tomorrow twice as foggy. Get after it!"
-                else ->
-                    " Skipping it tonight just pushes more brain fog onto tomorrow-you—even 5–10 minutes right now saves that headache."
+                else -> when (hourNow) {
+                    in 5..11 -> " Skipping it this morning just builds heavier friction for later today—even 5–10 minutes right now clears the fog."
+                    in 12..16 -> " Putting it off this afternoon just stacks extra pressure onto tonight—even 5–10 minutes right now saves that headache."
+                    else -> " Skipping it tonight just pushes more brain fog onto tomorrow-you—even 5–10 minutes right now saves that headache."
+                }
             }
         } else ""
 
@@ -592,7 +615,7 @@ object LocalParser {
         if (lowerInput.contains("night routine")) return "Night Routine"
         if (lowerInput.contains("morning routine")) return "Morning Routine"
         if (lowerInput.contains("evening routine")) return "Evening Routine"
-        var s = raw.trim()
+        var s = raw.replace(Regex("\\s+"), " ").trim()
         val prefixes = listOf(
             "remind me to ", "remind me ", "set an alarm for ", "set alarm for ",
             "ring an alarm ", "i need to ", "i want to ", "need to ", "want to ",
@@ -607,7 +630,7 @@ object LocalParser {
         }
         return s.replaceFirstChar {
             if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
-        }.take(90)
+        }.take(75)
     }
 
     private fun friendTone(personality: BotPersonality, body: String, fallbackNote: String?): String {

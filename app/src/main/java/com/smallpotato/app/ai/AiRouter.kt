@@ -390,7 +390,8 @@ object AiRouter {
             "${if (it.sender == Sender.USER) "U" else "B"}:${it.text.take(90)}"
         }
         val taskStats = "Done=${currentProfile.totalCompleted},Snooze=${currentProfile.totalSnoozed}"
-        val memStr = memories.take(8).joinToString("; ") { it.content.take(70) }
+        val activeMems = memories.filter { !it.isArchived }
+        val memStr = activeMems.take(8).joinToString("; ") { it.content.take(70) }
 
         val prompt = """
             Summarize user's habits, excuses & motivators in 2-3 short sentences (<75 words).
@@ -513,9 +514,9 @@ object AiRouter {
     }
 
     private fun maxOutputTokensForMode(chatMode: ChatMode, ecoMode: Boolean): Int = when (chatMode) {
-        ChatMode.FREE_CHAT -> if (ecoMode) 950 else 1400
-        ChatMode.PLANNING -> if (ecoMode) 900 else 1200
-        else -> if (ecoMode) 500 else 800
+        ChatMode.FREE_CHAT -> if (ecoMode) 1500 else 2200
+        ChatMode.PLANNING -> if (ecoMode) 1600 else 2400
+        else -> if (ecoMode) 1100 else 1600
     }
 
     private fun buildSystemPrompt(
@@ -550,21 +551,39 @@ object AiRouter {
             chatMode != ChatMode.FREE_CHAT && chatMode != ChatMode.MENTAL_CHECK || hasActionHint(lowerInput)
         }
 
-        val memLimit = if (!eco) 20 else if (chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK) 4 else 8
-        val selectedMems = selectRelevantMemories(memories, keywords, memLimit)
+        val calNow = Calendar.getInstance()
+        val todayDayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calNow.time)
+        val wantsMemoryDump = lowerInput.contains("memory") || lowerInput.contains("remember") ||
+            lowerInput.contains("summary") || lowerInput.contains("forget") || lowerInput.contains("stop mentioning")
+        val memLimit = when {
+            !eco -> 24
+            wantsMemoryDump -> 18
+            chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK -> 6
+            else -> 12
+        }
+        val visibleMemories = memories.filter { m ->
+            !m.isArchived && (m.validForDayKey == null || m.validForDayKey == todayDayKey)
+        }
+        val selectedMems = selectRelevantMemories(visibleMemories, keywords, memLimit)
+        val memDayFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
         val memorySummary = if (selectedMems.isEmpty()) "None" else {
-            selectedMems.joinToString("\n") { "- [${it.tag}] ${it.content.take(if (eco) 120 else 200)}" }
+            selectedMems.joinToString("\n") {
+                val memDate = memDayFmt.format(Date(it.createdAtMillis))
+                val scopeTag = if (it.validForDayKey != null) " • TODAY_ONLY" else ""
+                "- #${it.id} [$memDate • ${it.tag}$scopeTag] ${it.content.take(if (eco) 140 else 220)}"
+            }
         }
 
         val wantsFullOrTodayList = lowerInput.contains("all") || lowerInput.contains("list") ||
             lowerInput.contains("today") || lowerInput.contains("chat") ||
             lowerInput.contains("task") || lowerInput.contains("bullet") ||
-            lowerInput.contains("summary")
+            lowerInput.contains("summary") || lowerInput.contains("urgent") || lowerInput.contains("shelf")
         val taskLimit = when {
+            wantsFullOrTodayList -> 45
             !eco -> 28
-            chatMode == ChatMode.PLANNING || wantsFullOrTodayList -> 24
+            chatMode == ChatMode.PLANNING -> 28
             chatMode == ChatMode.FREE_CHAT || chatMode == ChatMode.MENTAL_CHECK -> 8
-            else -> 14
+            else -> 16
         }
         val selectedTasks = if (includeTasks) {
             selectRelevantTasks(
@@ -632,9 +651,8 @@ object AiRouter {
         }
 
         val customBlock = if (settings.customInstructions.isNotBlank()) {
-            "\nCustom rules: ${settings.customInstructions.trim().take(280)}"
+            "\nCustom rules: ${settings.customInstructions.trim().take(600)}"
         } else ""
-        val calNow = Calendar.getInstance()
         val nowHour = calNow.get(Calendar.HOUR_OF_DAY)
         val dayPeriod = when (nowHour) {
             in 0..4 -> "late night"
@@ -666,21 +684,21 @@ object AiRouter {
             ${settings.personality.promptStyle}
             Name: ${settings.botName}. Mode: ${chatMode.displayName} (${chatMode.instruction})$customBlock
             Rules:
-            - Chat naturally like ChatGPT/a friend.
-            - Real-time clock awareness: Always resolve relative time phrases ("today", "tomorrow", "yesterday", "this evening", "tonight", "next week", "in 2 hours", "an hour ago") against the live Now timestamp & calendar dates below, and message timestamps `[MM-dd HH:mm]` in chat history. Never rely on stale dates.
-            - Thread & shelf isolation: Tasks are tagged `THIS_CHAT` vs `OTHER` and `QUIET:<shelf>`. If asked for tasks "from this chat only" or what the USER mentioned in this chat, ONLY use THIS chat's messages (including Opening user texts) and `THIS_CHAT` tasks—NEVER pull `OTHER` tasks (like old games, courses, or older routines).
-            - Today filter: When asked for "today's tasks", exclude `QUIET:...` shelves (long-term ideas/wishlist/future) and future-dated tasks unless asked for long-term/all.
-            - Fresh dump first: When the user shares new tasks, organize THEIR new items first before nagging about older routines or memories.
-            - Keep distinct tasks separate: Only merge voice-typo repeats of the SAME routine ("night routine" vs "night tasks") via `update_tasks`. NEVER merge separate tasks (e.g. different study subjects or distinct errands) when listed separately or requested individually.
-            - Save honesty: NEVER write "Want me to save these?" if you already output `create_tasks` in `<app_actions>`. If creating now, confirm "Saved:"; if asking first, omit `create_tasks` until they reply yes.
-            - Alarms: Use `alarms_to_set` for loud ringing alarms ("ring alarm in Xm"/"at 11pm"). $consequenceLine$lateNightHint
+            - Chat naturally like ChatGPT/a friend. Never output `[MM-dd HH:mm]` timestamp prefixes in your reply, and never write raw internal enum names (like `LOW_ENERGY`, `DEEP_TASK`, `MICRO_SPARK`, `CRITICAL_ONLY`) in visible prose.
+            - Real-time clock awareness: Resolve relative phrases ("today", "tomorrow", "yesterday", "this evening", "tonight", "next week", "in X mins", "an hour ago") strictly against live Now below and user message timestamps. For relative offsets ("in 12 mins", "add 5 mins"), prefer `remind_in_minutes` / `in_minutes` integers in `<app_actions>` instead of doing mental clock math.
+            - Memory date & lifecycle discipline: Each memory shows `[MM-dd • Tag]`. NEVER treat a previous day's step count, sleep note, or fatigue as today's! If the user completes something or says "stop mentioning X" / "that's done", emit `archive_memory_ids` or `forget_topics` so it stops resurfacing. Only save useful durable facts or same-day states (`daily_only:true`), never vague meta-lines like "user organized backup".
+            - Thread & shelf isolation: Tasks are tagged `THIS_CHAT` vs `OTHER` and `QUIET:<shelf>`. If asked for tasks "from this chat only" or what the USER mentioned in this chat, ONLY use THIS chat's messages (including Opening user texts) and `THIS_CHAT` tasks—NEVER pull `OTHER` tasks.
+            - Complete lists & Today filter: When asked for all tasks in a shelf or section (e.g. "Today & Urgent"), list EVERY matching active task—never stop after 3–4 items. Exclude `QUIET:...` shelves when asked for "today's tasks" unless requested.
+            - Fresh dump first & completed-task dedupe: Only avoid duplicating ACTIVE tasks in the Tasks list below. Completed tasks from earlier days are NOT listed; if the user logs today's Gym/Study/routine again, create a fresh ACTIVE task. Keep distinct items separate.
+            - Action honesty (CRITICAL): NEVER claim "Saved", "Added", "Marked as done/completed", "Updated", "Deleted", or "Set alarm/reminder" unless you ACTUALLY emit the corresponding `create_tasks` / `update_tasks` / `complete_task_ids` / `drop_task_ids` / `alarms_to_set` / `forget_topics` inside `<app_actions>...</app_actions>`! Never output raw JSON or `<app_actions>` in visible prose.
+            - Alarms vs Notification Reminders: Use `create_tasks` / `update_tasks` (`remind_at_iso` or `remind_in_minutes`) for normal notification reminders ("remind me at/in..."). ONLY use `alarms_to_set` when the user explicitly wants a loud ringing alarm ("set/ring an alarm"), and NEVER if they say "not an alarm" or "just a reminder". $consequenceLine$lateNightHint
         """.trimIndent()
 
         val actionRef = if (wantsActionSchema) {
             """
 
             If running app actions, end with `<app_actions>{...}</app_actions>` (omit unused keys; skip tag on plain chat):
-            {"set_energy_mode":"LOW_ENERGY|NORMAL","set_personality":"POTATO_PAL|GOGGINS_MODE|PLAYFUL_COACH|CHILL_GENTLE|SHORT_PUNCHY|CHAOS_POTATO","set_aggressive_level":"OFF|CRITICAL_ONLY|ALL_ACTIVE","suggested_thread_title":"2-4 words","save_memories":[{"content":"","tag":"Observation|Feeling|Idea|Preference|Life"}],"create_tasks":[{"title":"","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","shelf":"Today & Urgent|Daily Routines|Next 15-30 Days|Random Ideas|Buy & Wishlist","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":"yyyy-MM-ddTHH:mm:ss","repeat_daily":false,"is_critical":false}],"update_tasks":[{"id":1,"title":null,"details":"","remind_at_iso":null,"repeat_daily":null,"is_critical":null}],"complete_task_ids":[],"drop_task_ids":[],"alarms_to_set":[{"label":"","in_minutes":10,"at_iso":null,"repeat_daily":false}],"start_timer":{"task_id":null,"title":"","minutes":10}}
+            {"set_energy_mode":"LOW_ENERGY|NORMAL","set_personality":"POTATO_PAL|GOGGINS_MODE|PLAYFUL_COACH|CHILL_GENTLE|SHORT_PUNCHY|CHAOS_POTATO","set_aggressive_level":"OFF|CRITICAL_ONLY|ALL_ACTIVE","set_custom_instructions":"","suggested_thread_title":"2-4 words","save_memories":[{"content":"","tag":"Observation|Feeling|Idea|Preference|Life","daily_only":false}],"archive_memory_ids":[],"forget_topics":[],"create_tasks":[{"title":"Clean single-line title","details":"","bucket":"DEEP_TASK|MICRO_SPARK|IDEA_VAULT","shelf":"Today & Urgent|Daily Routines|Next 15-30 Days|Random Ideas|Buy & Wishlist","category":"Study|Drawing|Music|Life|Health|General","estimated_minutes":10,"remind_at_iso":"yyyy-MM-ddTHH:mm:ss","remind_in_minutes":null,"repeat_daily":false,"is_critical":false}],"update_tasks":[{"id":1,"title":null,"details":"","remind_at_iso":null,"remind_in_minutes":null,"repeat_daily":null,"is_critical":null}],"complete_task_ids":[],"drop_task_ids":[],"alarms_to_set":[{"label":"","in_minutes":10,"at_iso":null,"repeat_daily":false}],"start_timer":{"task_id":null,"title":"","minutes":10}}
             """.trimIndent()
         } else ""
 
@@ -802,14 +820,32 @@ object AiRouter {
         return arr
     }
 
+    private val LEADING_TS_REGEX = Regex("^(?:\\[\\d{2}-\\d{2}(?:\\s+\\d{2}:\\d{2})?\\]\\s*)+")
+    private val TRAILING_BROKEN_TS_REGEX = Regex("\\s*\\[\\d{0,2}-?\\d{0,2}\\s*\\d{0,2}:?\\d{0,2}$")
+    private val ACTION_JSON_KEY_REGEX = Regex("\"(?:create_tasks|update_tasks|complete_task_ids|drop_task_ids|alarms_to_set|save_memories|archive_memory_ids|forget_topics|set_custom_instructions|set_energy_mode|set_personality)\"\\s*:")
+
+    private fun stripBotTimestamps(raw: String): String {
+        var s = raw.trimStart()
+        s = LEADING_TS_REGEX.replace(s, "")
+        // If the entire reply was just repeated/truncated timestamps like "[12-17 18:08] [12-17 1", drop the tail too
+        if (s.isNotEmpty() && s.startsWith("[") && TRAILING_BROKEN_TS_REGEX.matches(s)) {
+            return ""
+        }
+        return s.trim()
+    }
+
+    private fun sanitizeTaskTitle(raw: String): String {
+        return raw.replace(Regex("\\s+"), " ").trim().take(80)
+    }
+
     internal fun buildHistoryWindow(recentMessages: List<ChatMessage>, latestUserText: String, ecoMode: Boolean): HistoryWindow {
         val maxTurns = if (ecoMode) 16 else 24
-        val totalCharBudget = if (ecoMode) 4200 else 8500
+        val totalCharBudget = if (ecoMode) 4500 else 9000
         val candidateHistory = recentMessages.dropLastWhile {
             it.sender == Sender.USER && it.text.trim() == latestUserText.trim()
         }.takeLast(maxTurns)
 
-        // Keep newest turns within character budget, trimming verbose older bot replies before user dumps
+        // Keep newest turns within character budget, stripping any leaked timestamps from assistant history
         val kept = ArrayList<Pair<String, String>>()
         val keptIds = LinkedHashSet<Long>()
         val msgTimeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
@@ -817,7 +853,7 @@ object AiRouter {
         for (i in candidateHistory.indices.reversed()) {
             val msg = candidateHistory[i]
             val role = if (msg.sender == Sender.USER) "user" else "assistant"
-            val rawClean = msg.text.trim()
+            val rawClean = stripBotTimestamps(msg.text)
             if (rawClean.isEmpty()) continue
             if (i == 0 && msg.sender == Sender.BOT && candidateHistory.size > 1 &&
                 rawClean.contains("mode ready", ignoreCase = true)
@@ -830,7 +866,8 @@ object AiRouter {
                 else -> 180
             }
             val clippedBody = if (rawClean.length > maxTurnChars) rawClean.take(maxTurnChars) + "…" else rawClean
-            val tsTag = if (msg.createdAtMillis > 0L) "[${msgTimeFmt.format(Date(msg.createdAtMillis))}] " else ""
+            // Only tag USER messages with timestamps so the assistant never learns to echo [MM-dd HH:mm] prefixes
+            val tsTag = if (role == "user" && msg.createdAtMillis > 0L) "[${msgTimeFmt.format(Date(msg.createdAtMillis))}] " else ""
             val clipped = "$tsTag$clippedBody"
             if (kept.isNotEmpty() && usedChars + clipped.length > totalCharBudget) break
             usedChars += clipped.length
@@ -860,42 +897,83 @@ object AiRouter {
     }
 
     private fun stripTrailingActionsForPreview(raw: String): String {
-        val idx = raw.indexOf("<app_actions", ignoreCase = true)
-        return (if (idx >= 0) raw.substring(0, idx) else raw).trimEnd()
+        var s = stripBotTimestamps(raw)
+        val tagIdx = s.indexOf("<app_actions", ignoreCase = true)
+        if (tagIdx >= 0) {
+            s = s.substring(0, tagIdx)
+        } else {
+            val fenceIdx = s.lastIndexOf("```json")
+            if (fenceIdx >= 0 && ACTION_JSON_KEY_REGEX.containsMatchIn(s.substring(fenceIdx))) {
+                s = s.substring(0, fenceIdx)
+            }
+        }
+        return s.trimEnd()
+    }
+
+    private fun extractOrRepairActionJson(rawAction: String): JSONObject? {
+        val cleaned = rawAction
+            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val first = cleaned.indexOf('{')
+        if (first < 0) return null
+        val sub = cleaned.substring(first)
+        val last = sub.lastIndexOf('}')
+        if (last > 0) {
+            try {
+                return JSONObject(sub.substring(0, last + 1))
+            } catch (_: Exception) {
+            }
+        }
+        // Salvage truncated JSON array/object up to the last complete object
+        val lastObjEnd = sub.lastIndexOf('}')
+        if (lastObjEnd > 0) {
+            val prefix = sub.substring(0, lastObjEnd + 1).trimEnd(',', ' ', '\n', '\r', '\t')
+            val candidates = listOf("$prefix]}", "$prefix}", "$prefix]]}")
+            for (c in candidates) {
+                try {
+                    return JSONObject(c)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return null
     }
 
     private fun parseResponseWithActions(raw: String, settings: AppSettings): BrainResult {
-        val startIdx = raw.indexOf("<app_actions>", ignoreCase = true)
-        val endIdx = raw.indexOf("</app_actions>", ignoreCase = true)
-
-        val visibleReply: String
+        val tagStart = raw.indexOf("<app_actions", ignoreCase = true)
+        val visibleReplyRaw: String
         val actionJsonStr: String?
-        if (startIdx >= 0) {
-            visibleReply = raw.substring(0, startIdx).trim()
-            val afterTag = raw.substring(startIdx + "<app_actions>".length)
-            actionJsonStr = if (endIdx > startIdx) {
-                raw.substring(startIdx + "<app_actions>".length, endIdx).trim()
+        if (tagStart >= 0) {
+            visibleReplyRaw = raw.substring(0, tagStart)
+            val gtIdx = raw.indexOf('>', tagStart)
+            val contentStart = if (gtIdx >= 0) gtIdx + 1 else tagStart + "<app_actions".length
+            val endIdx = raw.indexOf("</app_actions>", contentStart, ignoreCase = true)
+            actionJsonStr = if (endIdx >= contentStart) {
+                raw.substring(contentStart, endIdx).trim()
             } else {
-                afterTag.trim()
+                raw.substring(contentStart).trim()
             }
         } else {
-            visibleReply = raw.trim()
-            actionJsonStr = null
+            // Fallback: catch raw ```json { "create_tasks": ... } ``` blocks emitted without <app_actions>
+            val fenceStart = raw.lastIndexOf("```json")
+            val braceFallback = if (fenceStart >= 0) fenceStart else raw.lastIndexOf("\n{")
+            if (braceFallback >= 0 && ACTION_JSON_KEY_REGEX.containsMatchIn(raw.substring(braceFallback))) {
+                visibleReplyRaw = raw.substring(0, braceFallback)
+                actionJsonStr = raw.substring(braceFallback).trim()
+            } else {
+                visibleReplyRaw = raw
+                actionJsonStr = null
+            }
         }
+
+        val visibleReply = stripBotTimestamps(visibleReplyRaw)
+            .ifBlank { "I'm here with you—tell me what's on your mind!" }
 
         if (actionJsonStr.isNullOrBlank()) {
-            return BrainResult(reply = visibleReply.ifBlank { "I'm here with you!" })
+            return BrainResult(reply = visibleReply)
         }
 
-        val cleanedJson = actionJsonStr
-            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val json = try {
-            val first = cleanedJson.indexOf('{')
-            val last = cleanedJson.lastIndexOf('}')
-            if (first >= 0 && last > first) JSONObject(cleanedJson.substring(first, last + 1)) else null
-        } catch (_: Exception) {
-            null
-        } ?: return BrainResult(reply = visibleReply.ifBlank { "Got it!" })
+        val json = extractOrRepairActionJson(actionJsonStr)
+            ?: return BrainResult(reply = visibleReply)
 
         val energy = optStr(json, "set_energy_mode")?.let {
             if (it.equals("LOW_ENERGY", true)) EnergyMode.LOW_ENERGY
@@ -903,6 +981,7 @@ object AiRouter {
         }
         val personality = optStr(json, "set_personality")?.let { BotPersonality.fromString(it) }
         val aggLevel = optStr(json, "set_aggressive_level")?.let { AggressiveReminderLevel.fromString(it) }
+        val customInstr = optStr(json, "set_custom_instructions")
         val threadTitle = optStr(json, "suggested_thread_title")
         val learnedProfile = optStr(json, "updated_learned_profile")
 
@@ -911,27 +990,51 @@ object AiRouter {
         for (i in 0 until memArr.length()) {
             val o = memArr.optJSONObject(i) ?: continue
             val c = o.optString("content").trim()
-            if (c.isNotEmpty()) mems.add(ParsedMemoryDraft(c, o.optString("tag", "Observation").ifBlank { "Observation" }))
+            if (c.isNotEmpty()) {
+                mems.add(
+                    ParsedMemoryDraft(
+                        content = c,
+                        tag = o.optString("tag", "Observation").ifBlank { "Observation" },
+                        dailyOnly = o.optBoolean("daily_only", false),
+                        linkedTaskId = if (!o.isNull("linked_task_id")) o.optLong("linked_task_id", -1L).takeIf { it > 0L } else null
+                    )
+                )
+            }
+        }
+
+        val archiveMemIds = mutableListOf<Long>()
+        val archArr = json.optJSONArray("archive_memory_ids") ?: JSONArray()
+        for (i in 0 until archArr.length()) archArr.optLong(i, -1L).takeIf { it > 0L }?.let { archiveMemIds.add(it) }
+
+        val forgetTopics = mutableListOf<String>()
+        val forgetArr = json.optJSONArray("forget_topics") ?: JSONArray()
+        for (i in 0 until forgetArr.length()) {
+            val topic = forgetArr.optString(i, "").trim()
+            if (topic.isNotEmpty()) forgetTopics.add(topic)
         }
 
         val createList = mutableListOf<ParsedTaskDraft>()
         val createArr = json.optJSONArray("create_tasks") ?: JSONArray()
         for (i in 0 until createArr.length()) {
             val o = createArr.optJSONObject(i) ?: continue
-            val t = o.optString("title").trim()
+            val t = sanitizeTaskTitle(o.optString("title"))
             if (t.isEmpty()) continue
             val bucket = TaskBucket.fromString(o.optString("bucket"))
             val defMins = if (bucket == TaskBucket.DEEP_TASK) 60 else settings.defaultSparkMinutes
+            val inMins = if (!o.isNull("remind_in_minutes")) o.optInt("remind_in_minutes", -1).takeIf { it > 0 } else null
+            val remindAt = inMins?.let { System.currentTimeMillis() + it * 60_000L }
+                ?: parseLocalIso(optStr(o, "remind_at_iso"))
             createList.add(
                 ParsedTaskDraft(
                     title = t,
-                    details = o.optString("details", ""),
+                    details = o.optString("details", "").trim(),
                     bucket = bucket,
                     targetShelfId = if (!o.isNull("shelf_id")) o.optLong("shelf_id", -1L).takeIf { it > 0L } else null,
                     targetShelfName = optStr(o, "shelf"),
                     category = o.optString("category", "General").ifBlank { "General" },
                     estimatedMinutes = o.optInt("estimated_minutes", defMins).coerceIn(1, 480),
-                    remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
+                    remindAtMillis = remindAt,
+                    remindInMinutes = inMins,
                     repeatDaily = o.optBoolean("repeat_daily", false),
                     isCritical = o.optBoolean("is_critical", false)
                 )
@@ -944,15 +1047,19 @@ object AiRouter {
             val o = updArr.optJSONObject(i) ?: continue
             val id = o.optLong("id", -1L)
             if (id <= 0L) continue
+            val inMins = if (!o.isNull("remind_in_minutes")) o.optInt("remind_in_minutes", -1).takeIf { it > 0 } else null
+            val remindAt = inMins?.let { System.currentTimeMillis() + it * 60_000L }
+                ?: parseLocalIso(optStr(o, "remind_at_iso"))
             updateList.add(
                 ParsedTaskUpdate(
                     id = id,
-                    title = optStr(o, "title"),
+                    title = optStr(o, "title")?.let { sanitizeTaskTitle(it) }?.takeIf { it.isNotEmpty() },
                     details = optStr(o, "details"),
                     bucket = optStr(o, "bucket")?.let { TaskBucket.fromString(it) },
                     category = optStr(o, "category"),
                     estimatedMinutes = if (!o.isNull("estimated_minutes")) o.optInt("estimated_minutes", -1).takeIf { it in 1..480 } else null,
-                    remindAtMillis = parseLocalIso(optStr(o, "remind_at_iso")),
+                    remindAtMillis = remindAt,
+                    remindInMinutes = inMins,
                     repeatDaily = if (!o.isNull("repeat_daily")) o.optBoolean("repeat_daily") else null,
                     isCritical = if (!o.isNull("is_critical")) o.optBoolean("is_critical") else null
                 )
@@ -1002,12 +1109,15 @@ object AiRouter {
         }
 
         return BrainResult(
-            reply = visibleReply.ifBlank { "Got it!" },
+            reply = visibleReply,
             setEnergyMode = energy,
             setPersonality = personality,
             setAggressiveLevel = aggLevel,
             updatedLearnedProfile = learnedProfile,
+            setCustomInstructions = customInstr,
             memoriesToSave = mems,
+            archiveMemoryIds = archiveMemIds,
+            forgetTopics = forgetTopics,
             tasksToCreate = createList,
             tasksToUpdate = updateList,
             completeTaskIds = compIds,
@@ -1157,7 +1267,10 @@ object AiRouter {
               "update_tasks": [{"id": 1, "details": "..."}],
               "discarded_thought_ids": []
             }
-            Rules: Put shopping in Wishlist/Buy shelf, end-of-month/next-15-days in Future/Later shelf (optionally set wake_up_at_iso), routines in Daily Routines (`repeat_daily:true`), curiosity/random thoughts in Random Ideas (`IDEA_VAULT`). Only suggest a new shelf if 3+ thoughts clearly need it.
+            Rules:
+            - ALWAYS rewrite each `title` into a crisp, single-line title (<= 55 chars, NO newlines, NO raw voice ramble). Put extra context, dates, or conditions into `details` and `remind_at_iso`.
+            - If a single parked thought contains distinct separate errands or prerequisites (e.g. two separate items), split them into separate `proposed_tasks` sharing the same `source_thought_id`.
+            - Put shopping in Wishlist/Buy shelf, end-of-month/next-15-days in Future/Later shelf (optionally set `wake_up_at_iso`), routines in Daily Routines (`repeat_daily:true`), curiosity/random thoughts in Random Ideas (`IDEA_VAULT`). Only suggest a new shelf if 3+ thoughts clearly need it.
         """.trimIndent()
 
         for ((prov, model, key) in attempts) {
@@ -1367,7 +1480,7 @@ object AiRouter {
         val tArr = json.optJSONArray("proposed_tasks") ?: JSONArray()
         for (i in 0 until tArr.length()) {
             val o = tArr.optJSONObject(i) ?: continue
-            val title = o.optString("title", "").trim()
+            val title = sanitizeTaskTitle(o.optString("title", ""))
             if (title.isEmpty()) continue
             val tid = o.optLong("source_thought_id", -1L)
             val bucket = TaskBucket.fromString(o.optString("bucket"))

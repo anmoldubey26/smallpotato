@@ -156,6 +156,9 @@ object BackupManager {
                         put("tag", m.tag)
                         put("createdAtMillis", m.createdAtMillis)
                         put("lastReferencedAtMillis", m.lastReferencedAtMillis ?: JSONObject.NULL)
+                        put("validForDayKey", m.validForDayKey ?: JSONObject.NULL)
+                        put("linkedTaskId", m.linkedTaskId ?: JSONObject.NULL)
+                        put("isArchived", m.isArchived)
                     })
                 }
             })
@@ -309,7 +312,10 @@ object BackupManager {
                         content = o.optString("content", ""),
                         tag = o.optString("tag", "Observation"),
                         createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
-                        lastReferencedAtMillis = if (o.isNull("lastReferencedAtMillis")) null else o.optLong("lastReferencedAtMillis")
+                        lastReferencedAtMillis = if (o.isNull("lastReferencedAtMillis")) null else o.optLong("lastReferencedAtMillis"),
+                        validForDayKey = if (o.isNull("validForDayKey")) null else o.optString("validForDayKey").takeIf { it.isNotBlank() },
+                        linkedTaskId = if (o.isNull("linkedTaskId")) null else o.optLong("linkedTaskId").takeIf { it > 0L },
+                        isArchived = o.optBoolean("isArchived", false)
                     )
                 )
             }

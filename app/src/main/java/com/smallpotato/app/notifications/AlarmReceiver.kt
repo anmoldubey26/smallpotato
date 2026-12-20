@@ -74,6 +74,15 @@ class AlarmReceiver : BroadcastReceiver() {
                         val phase = intent.getStringExtra(EXTRA_PHASE) ?: PHASE_MAIN
                         val task = repo.db.getTaskById(taskId) ?: return@launch
                         if (task.status != TaskStatus.ACTIVE) return@launch
+                        val nowMs = System.currentTimeMillis()
+                        if (phase == PHASE_MAIN && !task.repeatDaily &&
+                            task.lastNudgedAtMillis != null && nowMs - task.lastNudgedAtMillis < 15 * 60_000L
+                        ) {
+                            return@launch
+                        }
+                        if (phase != PHASE_MAIN && !task.isCritical && ReminderScheduler.isInsideQuietHours(settings)) {
+                            return@launch
+                        }
 
                         val kind = when (phase) {
                             PHASE_WARMUP -> LocalParser.ProactiveKind.DEEP_WARMUP
@@ -151,6 +160,15 @@ class AlarmReceiver : BroadcastReceiver() {
                         val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
                         val task = repo.db.getTaskById(taskId) ?: return@launch
                         if (task.status != TaskStatus.ACTIVE) return@launch
+                        val nowMs = System.currentTimeMillis()
+                        if (phase == PHASE_MAIN && !task.repeatDaily &&
+                            task.lastNudgedAtMillis != null && nowMs - task.lastNudgedAtMillis < 15 * 60_000L
+                        ) {
+                            return@launch
+                        }
+                        if (phase != PHASE_MAIN && !task.isCritical && ReminderScheduler.isInsideQuietHours(settings)) {
+                            return@launch
+                        }
                         if (settings.aggressiveLevel == AggressiveReminderLevel.OFF) return@launch
                         if (settings.aggressiveLevel == AggressiveReminderLevel.CRITICAL_ONLY && !task.isCritical) return@launch
                         if (ReminderScheduler.isInsideQuietHours(settings)) {
@@ -193,7 +211,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
                         val picks = repo.db.getSparkSuggestions(settings.energyMode, limit = 3)
                         val top = picks.firstOrNull()
-                        val memory = if (top == null) repo.db.pickMemoriesToResurface(minAgeDays = 1, limit = 1).firstOrNull() else null
+                        val memory = if (top == null) repo.db.pickMemoriesToResurface(minAgeDays = settings.resurfaceMinAgeDays.coerceAtLeast(2), limit = 1).firstOrNull() else null
 
                         val kind = if (top != null) LocalParser.ProactiveKind.CHECKIN
                         else if (memory != null) LocalParser.ProactiveKind.RESURFACE

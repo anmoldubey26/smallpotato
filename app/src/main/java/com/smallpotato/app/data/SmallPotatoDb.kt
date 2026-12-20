@@ -124,7 +124,10 @@ class SmallPotatoDb(context: Context) :
                 content TEXT NOT NULL,
                 tag TEXT NOT NULL DEFAULT 'Observation',
                 created_at_millis INTEGER NOT NULL,
-                last_referenced_at_millis INTEGER
+                last_referenced_at_millis INTEGER,
+                valid_for_day_key TEXT,
+                linked_task_id INTEGER,
+                is_archived INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -256,6 +259,11 @@ class SmallPotatoDb(context: Context) :
         }
         if (oldVersion < 6) {
             tryExec(db, "ALTER TABLE tasks ADD COLUMN source_thread_id INTEGER")
+        }
+        if (oldVersion < 7) {
+            tryExec(db, "ALTER TABLE memories ADD COLUMN valid_for_day_key TEXT")
+            tryExec(db, "ALTER TABLE memories ADD COLUMN linked_task_id INTEGER")
+            tryExec(db, "ALTER TABLE memories ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -740,7 +748,7 @@ class SmallPotatoDb(context: Context) :
     fun insertMemory(memory: MemoryItem): Long {
         val existing = getAllMemories()
         val dup = existing.firstOrNull {
-            it.content.equals(memory.content.trim(), ignoreCase = true)
+            !it.isArchived && it.content.equals(memory.content.trim(), ignoreCase = true)
         }
         if (dup != null) return dup.id
 
@@ -753,6 +761,17 @@ class SmallPotatoDb(context: Context) :
             } else {
                 putNull("last_referenced_at_millis")
             }
+            if (!memory.validForDayKey.isNullOrBlank()) {
+                put("valid_for_day_key", memory.validForDayKey)
+            } else {
+                putNull("valid_for_day_key")
+            }
+            if (memory.linkedTaskId != null) {
+                put("linked_task_id", memory.linkedTaskId)
+            } else {
+                putNull("linked_task_id")
+            }
+            put("is_archived", if (memory.isArchived) 1 else 0)
         }
         return writableDatabase.insert("memories", null, cv)
     }
@@ -760,6 +779,36 @@ class SmallPotatoDb(context: Context) :
     @Synchronized
     fun deleteMemory(id: Long) {
         writableDatabase.delete("memories", "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun archiveMemory(id: Long) {
+        val cv = ContentValues().apply { put("is_archived", 1) }
+        writableDatabase.update("memories", cv, "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun archiveMemoriesByTaskId(taskId: Long) {
+        val cv = ContentValues().apply { put("is_archived", 1) }
+        writableDatabase.update("memories", cv, "linked_task_id = ?", arrayOf(taskId.toString()))
+    }
+
+    @Synchronized
+    fun archiveMemoriesMatchingTopic(topic: String): Int {
+        val clean = topic.trim()
+        if (clean.length < 3) return 0
+        val terms = clean.lowercase().split(Regex("\\s+")).filter { it.length >= 3 }
+        if (terms.isEmpty()) return 0
+        val all = getAllMemories().filter { !it.isArchived }
+        var count = 0
+        for (m in all) {
+            val contentLow = m.content.lowercase()
+            if (contentLow.contains(clean.lowercase()) || terms.all { contentLow.contains(it) }) {
+                archiveMemory(m.id)
+                count++
+            }
+        }
+        return count
     }
 
     @Synchronized
@@ -775,6 +824,9 @@ class SmallPotatoDb(context: Context) :
         val list = mutableListOf<MemoryItem>()
         readableDatabase.rawQuery("SELECT * FROM memories ORDER BY created_at_millis DESC", null).use { cursor ->
             val refIdx = cursor.getColumnIndexOrThrow("last_referenced_at_millis")
+            val dayIdx = cursor.getColumnIndex("valid_for_day_key")
+            val taskIdx = cursor.getColumnIndex("linked_task_id")
+            val archIdx = cursor.getColumnIndex("is_archived")
             while (cursor.moveToNext()) {
                 list.add(
                     MemoryItem(
@@ -782,7 +834,10 @@ class SmallPotatoDb(context: Context) :
                         content = cursor.getString(cursor.getColumnIndexOrThrow("content")),
                         tag = cursor.getString(cursor.getColumnIndexOrThrow("tag")),
                         createdAtMillis = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_millis")),
-                        lastReferencedAtMillis = if (cursor.isNull(refIdx)) null else cursor.getLong(refIdx)
+                        lastReferencedAtMillis = if (cursor.isNull(refIdx)) null else cursor.getLong(refIdx),
+                        validForDayKey = if (dayIdx >= 0 && !cursor.isNull(dayIdx)) cursor.getString(dayIdx) else null,
+                        linkedTaskId = if (taskIdx >= 0 && !cursor.isNull(taskIdx)) cursor.getLong(taskIdx) else null,
+                        isArchived = archIdx >= 0 && cursor.getInt(archIdx) == 1
                     )
                 )
             }
@@ -794,10 +849,21 @@ class SmallPotatoDb(context: Context) :
     fun pickMemoriesToResurface(minAgeDays: Int = 3, limit: Int = 2): List<MemoryItem> {
         val now = System.currentTimeMillis()
         val cutoff = now - minAgeDays.coerceAtLeast(0).toLong() * 24L * 3600_000L
-        val all = getAllMemories()
-        val eligible = all.filter { (it.lastReferencedAtMillis ?: it.createdAtMillis) <= cutoff }
-        val pool = eligible.ifEmpty { all }
-        return pool.sortedBy { it.lastReferencedAtMillis ?: it.createdAtMillis }.take(limit)
+        val cooldownCutoff = now - 24L * 3600_000L
+        val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
+        val all = getAllMemories().filter { m ->
+            if (m.isArchived) return@filter false
+            if (m.validForDayKey != null && m.validForDayKey != todayKey) return@filter false
+            val low = m.content.lowercase()
+            !low.contains("clean backup") && !low.contains("organized all current tasks") &&
+                !low.contains("which model") && m.content.length >= 20
+        }
+        val eligible = all.filter { m ->
+            val ageOk = m.createdAtMillis <= cutoff
+            val cooldownOk = m.lastReferencedAtMillis == null || m.lastReferencedAtMillis <= cooldownCutoff
+            ageOk && cooldownOk
+        }
+        return eligible.sortedBy { it.lastReferencedAtMillis ?: it.createdAtMillis }.take(limit)
     }
 
     // ---- Messages (Paginated per Thread) ----
@@ -999,6 +1065,11 @@ class SmallPotatoDb(context: Context) :
                     put("created_at_millis", m.createdAtMillis)
                     if (m.lastReferencedAtMillis != null) put("last_referenced_at_millis", m.lastReferencedAtMillis)
                     else putNull("last_referenced_at_millis")
+                    if (!m.validForDayKey.isNullOrBlank()) put("valid_for_day_key", m.validForDayKey)
+                    else putNull("valid_for_day_key")
+                    if (m.linkedTaskId != null) put("linked_task_id", m.linkedTaskId)
+                    else putNull("linked_task_id")
+                    put("is_archived", if (m.isArchived) 1 else 0)
                 })
             }
 
@@ -1125,6 +1196,6 @@ class SmallPotatoDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "small_potato.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
     }
 }

@@ -230,11 +230,15 @@ class AppRepository(private val appContext: Context) {
         updateTask(updated)
         if (status == TaskStatus.DONE) {
             recordTaskCompletion()
+            db.archiveMemoriesByTaskId(taskId)
+            _memories.value = db.getAllMemories()
             existing.sprintId?.let { sid ->
                 db.updateSprintStats(sid, completedDelta = 1)
                 _sprints.value = loadAndCleanSprints()
             }
         } else if (status == TaskStatus.DROPPED) {
+            db.archiveMemoriesByTaskId(taskId)
+            _memories.value = db.getAllMemories()
             existing.sprintId?.let { sid ->
                 db.updateSprintStats(sid, missedDelta = 1)
                 _sprints.value = loadAndCleanSprints()
@@ -812,11 +816,43 @@ class AppRepository(private val appContext: Context) {
 
     // ---- Memories & Pattern Profile ----
 
-    fun addMemory(content: String, tag: String = "Observation"): MemoryItem {
-        val mem = MemoryItem(content = content.trim(), tag = tag.trim().ifEmpty { "Observation" })
+    fun addMemory(
+        content: String,
+        tag: String = "Observation",
+        validForDayKey: String? = null,
+        linkedTaskId: Long? = null
+    ): MemoryItem {
+        val clean = content.trim()
+        val low = clean.lowercase()
+        val isMetaJunk = low.contains("organized all current tasks") ||
+            low.contains("clean backup and continuity") ||
+            low == "which model are you"
+        if (clean.isEmpty() || isMetaJunk) {
+            return MemoryItem(content = clean, tag = tag)
+        }
+        val inferredDayKey = validForDayKey ?: if (isEphemeralDailyObservation(low)) todayDayKey() else null
+        val mem = MemoryItem(
+            content = clean,
+            tag = tag.trim().ifEmpty { "Observation" },
+            validForDayKey = inferredDayKey,
+            linkedTaskId = linkedTaskId
+        )
         val id = db.insertMemory(mem)
         _memories.value = db.getAllMemories()
         return mem.copy(id = id)
+    }
+
+    private fun isEphemeralDailyObservation(lower: String): Boolean {
+        return lower.contains("steps today") ||
+            lower.contains("000 steps") ||
+            lower.contains("woke up around") ||
+            lower.contains("just woke up") ||
+            lower.contains("today's step") ||
+            lower.contains("achieved only ")
+    }
+
+    private fun todayDayKey(): String {
+        return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
     }
 
     fun deleteMemory(memoryId: Long) {
@@ -941,10 +977,26 @@ class AppRepository(private val appContext: Context) {
         if (!result.updatedLearnedProfile.isNullOrBlank()) {
             updateLearnedSummary(result.updatedLearnedProfile, resetCounter = true)
         }
+        if (!result.setCustomInstructions.isNullOrBlank()) {
+            updateSettings { it.copy(customInstructions = result.setCustomInstructions.trim()) }
+        }
 
-        val savedMemTexts = result.memoriesToSave.map { mem ->
-            addMemory(mem.content, mem.tag)
-            mem.content
+        if (result.archiveMemoryIds.isNotEmpty() || result.forgetTopics.isNotEmpty()) {
+            result.archiveMemoryIds.forEach { db.archiveMemory(it) }
+            result.forgetTopics.forEach { db.archiveMemoriesMatchingTopic(it) }
+            _memories.value = db.getAllMemories()
+        }
+
+        val todayKey = todayDayKey()
+        val savedMemTexts = result.memoriesToSave.mapNotNull { mem ->
+            val dayKey = if (mem.dailyOnly) todayKey else null
+            val savedMem = addMemory(
+                content = mem.content,
+                tag = mem.tag,
+                validForDayKey = dayKey,
+                linkedTaskId = mem.linkedTaskId
+            )
+            if (savedMem.id > 0L) savedMem.content else null
         }
 
         val linkedIds = mutableListOf<Long>()
@@ -955,6 +1007,8 @@ class AppRepository(private val appContext: Context) {
                     it.name.equals(nm, ignoreCase = true) || it.name.contains(nm, ignoreCase = true)
                 }?.id
             }
+            val resolvedRemindAt = draft.remindInMinutes?.let { System.currentTimeMillis() + it * 60_000L }
+                ?: draft.remindAtMillis
             val saved = addTask(
                 TaskItem(
                     title = draft.title,
@@ -963,7 +1017,7 @@ class AppRepository(private val appContext: Context) {
                     shelfId = resolvedShelfId,
                     category = draft.category,
                     estimatedMinutes = draft.estimatedMinutes,
-                    remindAtMillis = draft.remindAtMillis,
+                    remindAtMillis = resolvedRemindAt,
                     repeatDaily = draft.repeatDaily,
                     isCritical = draft.isCritical,
                     sourceThreadId = threadId
@@ -974,25 +1028,35 @@ class AppRepository(private val appContext: Context) {
 
         result.tasksToUpdate.forEach { upd ->
             db.getTaskById(upd.id)?.let { existing ->
+                val resolvedRemindAt = upd.remindInMinutes?.let { System.currentTimeMillis() + it * 60_000L }
+                    ?: upd.remindAtMillis
+                val remindChanged = resolvedRemindAt != null
                 val updated = existing.copy(
                     title = upd.title ?: existing.title,
                     details = upd.details ?: existing.details,
                     bucket = upd.bucket ?: existing.bucket,
                     category = upd.category ?: existing.category,
                     estimatedMinutes = upd.estimatedMinutes ?: existing.estimatedMinutes,
-                    remindAtMillis = upd.remindAtMillis ?: existing.remindAtMillis,
+                    remindAtMillis = resolvedRemindAt ?: existing.remindAtMillis,
                     repeatDaily = upd.repeatDaily ?: existing.repeatDaily,
                     isCritical = upd.isCritical ?: existing.isCritical,
-                    deepWarmupSent = if (upd.remindAtMillis != null) false else existing.deepWarmupSent,
-                    deepHalfwaySent = if (upd.remindAtMillis != null) false else existing.deepHalfwaySent
+                    lastNudgedAtMillis = if (remindChanged) null else existing.lastNudgedAtMillis,
+                    deepWarmupSent = if (remindChanged) false else existing.deepWarmupSent,
+                    deepHalfwaySent = if (remindChanged) false else existing.deepHalfwaySent
                 )
                 updateTask(updated)
                 linkedIds.add(updated.id)
             }
         }
 
-        result.completeTaskIds.forEach { markTaskStatus(it, TaskStatus.DONE) }
-        result.dropTaskIds.forEach { markTaskStatus(it, TaskStatus.DROPPED) }
+        result.completeTaskIds.forEach { id ->
+            markTaskStatus(id, TaskStatus.DONE)
+            linkedIds.add(id)
+        }
+        result.dropTaskIds.forEach { id ->
+            markTaskStatus(id, TaskStatus.DROPPED)
+            linkedIds.add(id)
+        }
 
         result.alarmsToSet.forEach { alarm ->
             addLoudAlarm(alarm.label, alarm.triggerAtMillis, alarm.repeatDaily)
@@ -1010,9 +1074,17 @@ class AppRepository(private val appContext: Context) {
             }
         }
 
+        val falseCompletionClaim = result.completeTaskIds.isEmpty() && result.dropTaskIds.isEmpty() &&
+            FALSE_COMPLETION_CLAIM_REGEX.containsMatchIn(result.reply)
+        val finalReply = if (falseCompletionClaim) {
+            "${result.reply}\n\n⚠️ (Heads-up: no task was actually marked Done in the database—tap Done on the card or tell me the exact task name to mark it.)"
+        } else {
+            result.reply
+        }
+
         addMessage(
             sender = Sender.BOT,
-            text = result.reply,
+            text = finalReply,
             threadId = threadId,
             linkedTaskIds = linkedIds.distinct(),
             savedMemories = savedMemTexts
@@ -1031,6 +1103,10 @@ class AppRepository(private val appContext: Context) {
     companion object {
         private const val PAGE_SIZE = 60
         private const val MAX_IN_MEMORY_MESSAGES = 180
+        private val FALSE_COMPLETION_CLAIM_REGEX = Regex(
+            "\\b(?:i['’]?(?:ve|ll)|have|is)?\\s*(?:marked|ticked|checked)\\b.{0,45}\\b(?:done|completed|complete|off)\\b",
+            RegexOption.IGNORE_CASE
+        )
 
         @Volatile
         private var instance: AppRepository? = null
@@ -1067,12 +1143,17 @@ class AppRepository(private val appContext: Context) {
                 if (!remindPastDay && !wakePastDay) continue
 
                 val newRemind = if (remindPastDay && oldRemind != null) {
-                    shiftMillisToDay(oldRemind, todayStart)
+                    if (task.repeatDaily) {
+                        shiftMillisToDay(oldRemind, todayStart)
+                    } else {
+                        // Do not re-arm one-off past reminders every single morning forever; keep task visible untimed
+                        null
+                    }
                 } else {
                     oldRemind
                 }
                 val newWake = if (wakePastDay && oldWake != null) {
-                    shiftMillisToDay(oldWake, todayStart)
+                    null
                 } else {
                     oldWake
                 }
@@ -1081,11 +1162,16 @@ class AppRepository(private val appContext: Context) {
                     status = TaskStatus.ACTIVE,
                     remindAtMillis = newRemind,
                     wakeUpAtMillis = newWake,
+                    lastNudgedAtMillis = if (remindPastDay && task.repeatDaily) null else task.lastNudgedAtMillis,
                     deepWarmupSent = if (remindPastDay) false else task.deepWarmupSent,
                     deepHalfwaySent = if (remindPastDay) false else task.deepHalfwaySent
                 )
                 db.updateTask(updated)
-                ReminderScheduler.scheduleTaskReminders(context, updated, settings)
+                if (newRemind != null) {
+                    ReminderScheduler.scheduleTaskReminders(context, updated, settings)
+                } else {
+                    ReminderScheduler.cancelTaskReminders(context, updated.id)
+                }
                 changed = true
             }
             return changed

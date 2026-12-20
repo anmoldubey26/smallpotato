@@ -15,6 +15,7 @@ data class ParsedTaskDraft(
     val category: String = "General",
     val estimatedMinutes: Int = 10,
     val remindAtMillis: Long? = null,
+    val remindInMinutes: Int? = null,
     val repeatDaily: Boolean = false,
     val isCritical: Boolean = false
 )
@@ -27,13 +28,16 @@ data class ParsedTaskUpdate(
     val category: String? = null,
     val estimatedMinutes: Int? = null,
     val remindAtMillis: Long? = null,
+    val remindInMinutes: Int? = null,
     val repeatDaily: Boolean? = null,
     val isCritical: Boolean? = null
 )
 
 data class ParsedMemoryDraft(
     val content: String,
-    val tag: String = "Observation"
+    val tag: String = "Observation",
+    val dailyOnly: Boolean = false,
+    val linkedTaskId: Long? = null
 )
 
 data class ParsedAlarmAction(
@@ -54,7 +58,10 @@ data class BrainResult(
     val setPersonality: BotPersonality? = null,
     val setAggressiveLevel: AggressiveReminderLevel? = null,
     val updatedLearnedProfile: String? = null,
+    val setCustomInstructions: String? = null,
     val memoriesToSave: List<ParsedMemoryDraft> = emptyList(),
+    val archiveMemoryIds: List<Long> = emptyList(),
+    val forgetTopics: List<String> = emptyList(),
     val tasksToCreate: List<ParsedTaskDraft> = emptyList(),
     val tasksToUpdate: List<ParsedTaskUpdate> = emptyList(),
     val completeTaskIds: List<Long> = emptyList(),

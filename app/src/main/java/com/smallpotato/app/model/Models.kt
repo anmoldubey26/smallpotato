@@ -260,7 +260,10 @@ data class MemoryItem(
     val content: String,
     val tag: String = "Observation",
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val lastReferencedAtMillis: Long? = null
+    val lastReferencedAtMillis: Long? = null,
+    val validForDayKey: String? = null,
+    val linkedTaskId: Long? = null,
+    val isArchived: Boolean = false
 )
 
 data class ChatMessage(

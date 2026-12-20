@@ -89,6 +89,10 @@ object ReminderScheduler {
         if (task.status != TaskStatus.ACTIVE) return
         var remindAt = task.remindAtMillis ?: return
         val now = System.currentTimeMillis()
+        // Prevent double-firing when Android delivers a one-off alarm slightly early (e.g. 08:58 for 09:00) and rescheduleAll runs
+        if (!task.repeatDaily && task.lastNudgedAtMillis != null && task.lastNudgedAtMillis >= remindAt - 5 * 60_000L) {
+            return
+        }
         if (task.repeatDaily && remindAt <= now - 60_000L) {
             val cal = Calendar.getInstance().apply { timeInMillis = remindAt }
             var guard = 0
